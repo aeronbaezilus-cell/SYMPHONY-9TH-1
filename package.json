@@ -1,0 +1,88 @@
+{
+  "name": "react-example",
+  "private": true,
+  "version": "1.0.0",
+  "description": "Symphony No. 9 local music, audiobook, and PDF player",
+  "author": "Symphony No. 9",
+  "type": "module",
+  "main": "electron/main.cjs",
+  "scripts": {
+    "dev": "tsx server.ts",
+    "start": "node server.ts",
+    "build": "vite build",
+    "build:html": "vite build --config vite.singlefile.config.ts",
+    "preview": "vite preview",
+    "clean": "rm -rf dist dist-html server.js release-win",
+    "lint": "tsc --noEmit",
+    "apk:sync": "npm run build && npx cap sync android",
+    "electron:start": "npx --yes electron electron/main.cjs",
+    "build:win": "npm run build && npx --yes electron-builder --win --x64 --publish never"
+  },
+  "build": {
+    "appId": "com.symphonyno9.player",
+    "productName": "Symphony No. 9",
+    "directories": {
+      "output": "release-win"
+    },
+    "files": [
+      "dist/**/*",
+      "electron/**/*",
+      "public/pwa-512x512.png",
+      "package.json"
+    ],
+    "win": {
+      "icon": "public/pwa-512x512.png",
+      "target": [
+        {
+          "target": "nsis",
+          "arch": ["x64"]
+        },
+        {
+          "target": "portable",
+          "arch": ["x64"]
+        }
+      ]
+    },
+    "nsis": {
+      "oneClick": false,
+      "perMachine": false,
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true,
+      "shortcutName": "Symphony No. 9"
+    },
+    "portable": {
+      "artifactName": "Symphony-No-9-Portable-${version}.exe"
+    }
+  },
+  "dependencies": {
+    "@capacitor-community/text-to-speech": "^8.0.2",
+    "@capacitor/android": "^8.6.2",
+    "@capacitor/cli": "^8.6.2",
+    "@capacitor/core": "^8.6.2",
+    "@google/genai": "^2.4.0",
+    "@tailwindcss/vite": "^4.3.3",
+    "@vitejs/plugin-react": "^6.1.1",
+    "dotenv": "^17.2.3",
+    "express": "^4.21.2",
+    "lucide-react": "^0.546.0",
+    "motion": "^12.23.24",
+    "pdfjs-dist": "^6.5.438",
+    "react": "^19.0.1",
+    "react-dom": "^19.0.1",
+    "vite": "^8.3.0",
+    "vite-plugin-pwa": "^2.0.0"
+  },
+  "devDependencies": {
+    "@types/express": "^4.17.21",
+    "@types/node": "^22.14.0",
+    "@types/react": "^19.3.0",
+    "@types/react-dom": "^19.3.0",
+    "autoprefixer": "^10.4.21",
+    "esbuild": "^0.25.0",
+    "tailwindcss": "^4.3.3",
+    "tsx": "^4.21.0",
+    "typescript": "^7.0.2",
+    "vite-plugin-singlefile": "^2.3.4"
+  }
+}
