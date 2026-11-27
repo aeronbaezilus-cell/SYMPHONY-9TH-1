@@ -1,0 +1,258 @@
+import React, { useEffect, useRef, useState } from 'react';
+import {
+  ArrowDownAZ,
+  ArrowDownNarrowWide,
+  ArrowUpAZ,
+  ArrowUpNarrowWide,
+  Calendar,
+  CalendarPlus,
+  Check,
+  ChevronDown,
+  Flame,
+  HardDrive,
+} from 'lucide-react';
+import {
+  DEFAULT_DIRECTION_FOR_FIELD,
+  LibrarySortField,
+  SortDirection,
+  SortState,
+} from '../lib/sorting';
+
+interface SortControlProps {
+  value: SortState;
+  onChange: (next: SortState) => void;
+  options?: LibrarySortField[];
+  accent?: 'amber' | 'sky' | 'violet';
+  compact?: boolean;
+  align?: 'left' | 'right';
+}
+
+const FIELD_META: Record<
+  LibrarySortField,
+  {
+    label: string;
+    shortLabel: string;
+    ascText: string;
+    descText: string;
+  }
+> = {
+  alpha: {
+    label: 'Alphabetical',
+    shortLabel: 'A–Z',
+    ascText: 'A → Z',
+    descText: 'Z → A',
+  },
+  dateAdded: {
+    label: 'Date Added',
+    shortLabel: 'Added',
+    ascText: 'Oldest',
+    descText: 'Newest',
+  },
+  year: {
+    label: 'Year',
+    shortLabel: 'Year',
+    ascText: 'Oldest',
+    descText: 'Newest',
+  },
+  size: {
+    label: 'Size',
+    shortLabel: 'Size',
+    ascText: 'Smallest',
+    descText: 'Largest',
+  },
+  plays: {
+    label: 'Plays',
+    shortLabel: 'Plays',
+    ascText: 'Lowest',
+    descText: 'Most',
+  },
+};
+
+const ACCENT_STYLES: Record<
+  'amber' | 'sky' | 'violet',
+  {
+    activeRow: string;
+    activeIcon: string;
+    badge: string;
+  }
+> = {
+  amber: {
+    activeRow: 'bg-amber-500/15 text-amber-200',
+    activeIcon: 'text-amber-400',
+    badge: 'text-amber-300',
+  },
+  sky: {
+    activeRow: 'bg-[#5ea3ff]/15 text-[#93c5fd]',
+    activeIcon: 'text-[#5ea3ff]',
+    badge: 'text-[#5ea3ff]',
+  },
+  violet: {
+    activeRow: 'bg-violet-500/15 text-violet-200',
+    activeIcon: 'text-violet-400',
+    badge: 'text-violet-300',
+  },
+};
+
+function renderFieldIcon(field: LibrarySortField, direction: SortDirection, className: string) {
+  switch (field) {
+    case 'alpha':
+      return direction === 'asc' ? (
+        <ArrowDownAZ className={className} />
+      ) : (
+        <ArrowUpAZ className={className} />
+      );
+    case 'dateAdded':
+      return <CalendarPlus className={className} />;
+    case 'year':
+      return <Calendar className={className} />;
+    case 'size':
+      return <HardDrive className={className} />;
+    case 'plays':
+      return <Flame className={className} />;
+  }
+}
+
+export const SortControl: React.FC<SortControlProps> = ({
+  value,
+  onChange,
+  options = ['alpha', 'dateAdded', 'year', 'size'],
+  accent = 'amber',
+  compact = false,
+  align = 'right',
+}) => {
+  const [open, setOpen] = useState(false);
+  const containerRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (!open) return;
+    const onPointerDown = (e: PointerEvent) => {
+      if (containerRef.current && !containerRef.current.contains(e.target as Node)) {
+        setOpen(false);
+      }
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setOpen(false);
+    };
+    document.addEventListener('pointerdown', onPointerDown);
+    document.addEventListener('keydown', onKeyDown);
+    return () => {
+      document.removeEventListener('pointerdown', onPointerDown);
+      document.removeEventListener('keydown', onKeyDown);
+    };
+  }, [open]);
+
+  const activeMeta = FIELD_META[value.field] || FIELD_META.alpha;
+  const styles = ACCENT_STYLES[accent];
+  const directionBadge =
+    value.field === 'alpha'
+      ? value.direction === 'asc'
+        ? 'A–Z'
+        : 'Z–A'
+      : activeMeta.shortLabel;
+
+  const toggleDirection = () => {
+    onChange({
+      field: value.field,
+      direction: value.direction === 'asc' ? 'desc' : 'asc',
+    });
+  };
+
+  const selectField = (field: LibrarySortField) => {
+    if (field === value.field) {
+      toggleDirection();
+    } else {
+      onChange({
+        field,
+        direction: DEFAULT_DIRECTION_FOR_FIELD[field],
+      });
+    }
+    setOpen(false);
+  };
+
+  return (
+    <div ref={containerRef} className="relative inline-flex items-center">
+      <div
+        className={`inline-flex items-center overflow-hidden rounded-xl border border-zinc-800 bg-zinc-950/90 ${
+          compact ? 'h-9' : 'min-h-[40px]'
+        }`}
+      >
+        <button
+          type="button"
+          onClick={() => setOpen((v) => !v)}
+          aria-haspopup="menu"
+          aria-expanded={open}
+          aria-label={`Sort by ${activeMeta.label} (${value.direction === 'asc' ? activeMeta.ascText : activeMeta.descText})`}
+          title={`Sort: ${activeMeta.label} (${value.direction === 'asc' ? activeMeta.ascText : activeMeta.descText})`}
+          className={`flex h-full items-center gap-1.5 px-2.5 text-xs font-medium text-zinc-100 transition-colors hover:bg-zinc-900 ${
+            compact ? 'py-1' : 'py-1.5'
+          }`}
+        >
+          {renderFieldIcon(value.field, value.direction, `h-3.5 w-3.5 shrink-0 ${styles.activeIcon}`)}
+          <span className="whitespace-nowrap">{directionBadge}</span>
+          <ChevronDown className="h-3 w-3 shrink-0 text-zinc-400" />
+        </button>
+
+        <span aria-hidden="true" className="h-4 w-px bg-zinc-800" />
+
+        <button
+          type="button"
+          onClick={toggleDirection}
+          aria-label={`Reverse sort direction (currently ${value.direction === 'asc' ? activeMeta.ascText : activeMeta.descText})`}
+          title={`Order: ${value.direction === 'asc' ? activeMeta.ascText : activeMeta.descText} (tap to reverse)`}
+          className="flex h-full items-center justify-center px-2 text-zinc-300 transition-colors hover:bg-zinc-900 hover:text-white"
+        >
+          {value.direction === 'asc' ? (
+            <ArrowUpNarrowWide className="h-3.5 w-3.5" />
+          ) : (
+            <ArrowDownNarrowWide className="h-3.5 w-3.5" />
+          )}
+        </button>
+      </div>
+
+      {open && (
+        <div
+          role="menu"
+          aria-label="Sort options"
+          className={`absolute top-full z-50 mt-1.5 w-56 rounded-2xl border border-zinc-800 bg-[#141418]/98 p-1.5 shadow-2xl backdrop-blur-xl ${
+            align === 'right' ? 'right-0' : 'left-0'
+          }`}
+        >
+          <div className="px-2.5 py-1.5 text-[10px] font-mono uppercase tracking-wider text-zinc-500">
+            Sort By
+          </div>
+          {options.map((field) => {
+            const meta = FIELD_META[field];
+            const isActive = value.field === field;
+            const displayDir = isActive ? value.direction : DEFAULT_DIRECTION_FOR_FIELD[field];
+            const dirLabel = displayDir === 'asc' ? meta.ascText : meta.descText;
+            return (
+              <button
+                key={field}
+                type="button"
+                role="menuitemradio"
+                aria-checked={isActive}
+                onClick={() => selectField(field)}
+                className={`flex min-h-[42px] w-full items-center justify-between gap-2 rounded-xl px-2.5 text-left text-xs font-medium transition-colors ${
+                  isActive ? styles.activeRow : 'text-zinc-200 hover:bg-zinc-800/80'
+                }`}
+              >
+                <span className="flex items-center gap-2.5">
+                  {renderFieldIcon(
+                    field,
+                    displayDir,
+                    `h-4 w-4 shrink-0 ${isActive ? styles.activeIcon : 'text-zinc-400'}`
+                  )}
+                  <span>{meta.label}</span>
+                </span>
+                <span className="flex items-center gap-1.5 font-mono text-[10px] text-zinc-400">
+                  <span className={isActive ? styles.badge : ''}>{dirLabel}</span>
+                  {isActive && <Check className={`h-3.5 w-3.5 ${styles.activeIcon}`} />}
+                </span>
+              </button>
+            );
+          })}
+        </div>
+      )}
+    </div>
+  );
+};
