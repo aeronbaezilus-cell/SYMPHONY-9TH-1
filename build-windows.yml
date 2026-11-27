@@ -1,0 +1,36 @@
+name: Build Windows App
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+jobs:
+  build-windows:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Install dependencies and Electron Builder
+        run: |
+          npm install --legacy-peer-deps
+          npm install --no-save --legacy-peer-deps electron electron-builder
+
+      - name: Build web bundle
+        run: npm run build
+
+      - name: Package Windows Installer & Portable EXE
+        run: npx electron-builder --win --x64 --publish never
+
+      - name: Upload Windows Executables
+        uses: actions/upload-artifact@v4
+        with:
+          name: symphony-no-9-windows
+          path: |
+            release-win/*.exe
