@@ -30,10 +30,11 @@ interface PermissionsSheetProps {
   reconciledDeletionsCount: number;
   nativeObserverActive: boolean;
   onTogglePermission: (key: keyof PermissionState) => void;
-  onConnectLiveFolder: () => Promise<void>;
+  onConnectLiveFolder: (onFallbackFolderTrigger?: () => void) => Promise<void>;
   onPickFallbackDirectory: (files: FileList) => Promise<void>;
   onPickMultipleFiles: (files: FileList) => Promise<void>;
   onManualSync: () => Promise<void>;
+  onRescanOriginalMetadata: () => void;
   syncing: boolean;
   gestureLockSettings: GestureLockSettings;
   isSecurityUnlocked: boolean;
@@ -55,6 +56,7 @@ export const PermissionsSheet: React.FC<PermissionsSheetProps> = ({
   onPickFallbackDirectory,
   onPickMultipleFiles,
   onManualSync,
+  onRescanOriginalMetadata,
   syncing,
   gestureLockSettings,
   isSecurityUnlocked,
@@ -109,7 +111,7 @@ export const PermissionsSheet: React.FC<PermissionsSheetProps> = ({
               </h2>
             </div>
             <p className="mt-1.5 text-sm leading-relaxed text-zinc-400">
-              Full internal storage link with simultaneous real-time deletion. Any song, PDF, video, or folder deleted on your phone is immediately removed from Symphony No. 9, queues, and playlists — and deletions inside the player erase from device storage at once.
+              Full internal storage link with simultaneous real-time deletion. Preserves every song&apos;s original file date and embedded album artwork across your library.
             </p>
           </div>
 
@@ -171,18 +173,20 @@ export const PermissionsSheet: React.FC<PermissionsSheetProps> = ({
             </div>
 
             <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
-              {canUseFsApi && (
-                <button
-                  type="button"
-                  onClick={() => void onConnectLiveFolder()}
-                  className="flex min-h-[46px] items-center justify-center gap-2 rounded-xl bg-amber-400 px-4 py-2.5 text-sm font-bold text-zinc-950 hover:bg-amber-300 transition-colors"
-                >
-                  <FolderOpen className="h-4 w-4 shrink-0" />
-                  <span className="truncate">
-                    {hasLiveFolder ? 'Switch Root Storage' : 'Grant Full Storage'}
-                  </span>
-                </button>
-              )}
+              <button
+                type="button"
+                onClick={() => void onConnectLiveFolder(() => dirInputRef.current?.click())}
+                className="flex min-h-[46px] items-center justify-center gap-2 rounded-xl bg-amber-400 px-4 py-2.5 text-sm font-bold text-zinc-950 hover:bg-amber-300 transition-colors"
+              >
+                <FolderOpen className="h-4 w-4 shrink-0" />
+                <span className="truncate">
+                  {hasLiveFolder
+                    ? 'Switch Root Storage'
+                    : canUseFsApi
+                      ? 'Grant Full Storage'
+                      : 'Grant Internal Storage'}
+                </span>
+              </button>
 
               <button
                 type="button"
@@ -196,13 +200,25 @@ export const PermissionsSheet: React.FC<PermissionsSheetProps> = ({
               <button
                 type="button"
                 onClick={() => filesInputRef.current?.click()}
-                className={`flex min-h-[44px] items-center justify-center gap-2 rounded-xl border border-zinc-700 bg-zinc-900 px-4 py-2.5 text-sm font-medium text-zinc-200 hover:bg-zinc-800 transition-colors ${
-                  canUseFsApi ? 'sm:col-span-2' : ''
-                }`}
+                className="flex min-h-[44px] items-center justify-center gap-2 rounded-xl border border-zinc-700 bg-zinc-900 px-4 py-2.5 text-sm font-medium text-zinc-200 hover:bg-zinc-800 transition-colors sm:col-span-2"
               >
                 <Upload className="h-4 w-4 shrink-0" />
                 <span>Import Individual Files (Audio / PDF / GIF)</span>
               </button>
+
+              {totalFilesCount > 0 && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    onRescanOriginalMetadata();
+                    onClose();
+                  }}
+                  className="flex min-h-[44px] items-center justify-center gap-2 rounded-xl border border-amber-500/35 bg-amber-500/10 px-4 py-2.5 text-sm font-medium text-amber-200 hover:bg-amber-500/20 transition-colors sm:col-span-2"
+                >
+                  <ImageIcon className="h-4 w-4 shrink-0" />
+                  <span>Re-scan All Original Art &amp; Song Dates</span>
+                </button>
+              )}
             </div>
 
             <input

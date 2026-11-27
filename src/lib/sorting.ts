@@ -1,6 +1,6 @@
 import { DeviceFileEntry, PdfDocState, TrackMetadata } from '../types';
 
-export type LibrarySortField = 'alpha' | 'dateAdded' | 'year' | 'size' | 'plays';
+export type LibrarySortField = 'folder' | 'alpha' | 'dateAdded' | 'year' | 'size' | 'plays';
 export type SortDirection = 'asc' | 'desc';
 
 export interface SortState {
@@ -9,6 +9,7 @@ export interface SortState {
 }
 
 export const DEFAULT_DIRECTION_FOR_FIELD: Record<LibrarySortField, SortDirection> = {
+  folder: 'asc',
   alpha: 'asc',
   dateAdded: 'desc',
   year: 'desc',
@@ -33,6 +34,27 @@ export function compareNatural(a: string, b: string): number {
   if (cleanA < cleanB) return -1;
   if (cleanA > cleanB) return 1;
   return 0;
+}
+
+/**
+ * Compares internal folder paths segment-by-segment in natural tree hierarchy order
+ * (root folder "" or "Internal Storage" first, then Music -> Music/Album 1 -> Music/Album 2).
+ */
+export function compareFolderPaths(pathA: string, pathB: string): number {
+  const normA = !pathA || pathA === 'Internal Storage' ? '' : pathA;
+  const normB = !pathB || pathB === 'Internal Storage' ? '' : pathB;
+  if (normA === normB) return 0;
+  if (!normA) return -1;
+  if (!normB) return 1;
+
+  const segsA = normA.split('/').filter(Boolean);
+  const segsB = normB.split('/').filter(Boolean);
+  const len = Math.min(segsA.length, segsB.length);
+  for (let i = 0; i < len; i++) {
+    const cmp = compareNatural(segsA[i], segsB[i]);
+    if (cmp !== 0) return cmp;
+  }
+  return segsA.length - segsB.length;
 }
 
 /**
@@ -135,6 +157,8 @@ export interface SortExtractors<T> {
   getYear: (item: T) => number;
   getSize: (item: T) => number;
   getPlays?: (item: T) => number;
+  getFolderPath?: (item: T) => string;
+  getFileName?: (item: T) => string;
 }
 
 export function sortLibraryItems<T>(
@@ -144,6 +168,16 @@ export function sortLibraryItems<T>(
 ): T[] {
   const dir = sort.direction === 'asc' ? 1 : -1;
   return [...items].sort((a, b) => {
+    if (sort.field === 'folder') {
+      const fa = extractors.getFolderPath ? extractors.getFolderPath(a) : '';
+      const fb = extractors.getFolderPath ? extractors.getFolderPath(b) : '';
+      const fCmp = compareFolderPaths(fa, fb);
+      if (fCmp !== 0) return fCmp * dir;
+      const na = extractors.getFileName ? extractors.getFileName(a) : extractors.getLabel(a);
+      const nb = extractors.getFileName ? extractors.getFileName(b) : extractors.getLabel(b);
+      return compareNatural(na, nb) * dir;
+    }
+
     if (sort.field === 'alpha') {
       return compareNatural(extractors.getLabel(a), extractors.getLabel(b)) * dir;
     }
@@ -196,7 +230,7 @@ export function formatShortAddedDate(ms: number): string {
   }
 }
 
-const VALID_FIELDS: LibrarySortField[] = ['alpha', 'dateAdded', 'year', 'size', 'plays'];
+const VALID_FIELDS: LibrarySortField[] = ['folder', 'alpha', 'dateAdded', 'year', 'size', 'plays'];
 
 export function loadSortState(storageKey: string, fallback: SortState): SortState {
   try {

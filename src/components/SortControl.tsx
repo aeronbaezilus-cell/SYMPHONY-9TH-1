@@ -9,6 +9,7 @@ import {
   Check,
   ChevronDown,
   Flame,
+  FolderTree,
   HardDrive,
 } from 'lucide-react';
 import {
@@ -23,6 +24,8 @@ interface SortControlProps {
   onChange: (next: SortState) => void;
   options?: LibrarySortField[];
   accent?: 'amber' | 'sky' | 'violet';
+  customAccentHex?: string;
+  customAccentSoftBg?: string;
   compact?: boolean;
   align?: 'left' | 'right';
 }
@@ -36,6 +39,12 @@ const FIELD_META: Record<
     descText: string;
   }
 > = {
+  folder: {
+    label: 'Folder Order',
+    shortLabel: 'Folders',
+    ascText: 'Tree A → Z',
+    descText: 'Tree Z → A',
+  },
   alpha: {
     label: 'Alphabetical',
     shortLabel: 'A–Z',
@@ -95,6 +104,8 @@ const ACCENT_STYLES: Record<
 
 function renderFieldIcon(field: LibrarySortField, direction: SortDirection, className: string) {
   switch (field) {
+    case 'folder':
+      return <FolderTree className={className} />;
     case 'alpha':
       return direction === 'asc' ? (
         <ArrowDownAZ className={className} />
@@ -117,6 +128,8 @@ export const SortControl: React.FC<SortControlProps> = ({
   onChange,
   options = ['alpha', 'dateAdded', 'year', 'size'],
   accent = 'amber',
+  customAccentHex,
+  customAccentSoftBg,
   compact = false,
   align = 'right',
 }) => {
@@ -187,8 +200,17 @@ export const SortControl: React.FC<SortControlProps> = ({
             compact ? 'py-1' : 'py-1.5'
           }`}
         >
-          {renderFieldIcon(value.field, value.direction, `h-3.5 w-3.5 shrink-0 ${styles.activeIcon}`)}
-          <span className="whitespace-nowrap">{directionBadge}</span>
+          {renderFieldIcon(
+            value.field,
+            value.direction,
+            `h-3.5 w-3.5 shrink-0 ${customAccentHex ? '' : styles.activeIcon}`
+          )}
+          <span
+            className="whitespace-nowrap"
+            style={customAccentHex ? { color: customAccentHex } : undefined}
+          >
+            {directionBadge}
+          </span>
           <ChevronDown className="h-3 w-3 shrink-0 text-zinc-400" />
         </button>
 
@@ -233,20 +255,44 @@ export const SortControl: React.FC<SortControlProps> = ({
                 aria-checked={isActive}
                 onClick={() => selectField(field)}
                 className={`flex min-h-[42px] w-full items-center justify-between gap-2 rounded-xl px-2.5 text-left text-xs font-medium transition-colors ${
-                  isActive ? styles.activeRow : 'text-zinc-200 hover:bg-zinc-800/80'
+                  isActive
+                    ? customAccentHex
+                      ? ''
+                      : styles.activeRow
+                    : 'text-zinc-200 hover:bg-zinc-800/80'
                 }`}
+                style={
+                  isActive && customAccentHex
+                    ? {
+                        backgroundColor: customAccentSoftBg || 'rgba(255,255,255,0.12)',
+                        color: customAccentHex,
+                      }
+                    : undefined
+                }
               >
                 <span className="flex items-center gap-2.5">
                   {renderFieldIcon(
                     field,
                     displayDir,
-                    `h-4 w-4 shrink-0 ${isActive ? styles.activeIcon : 'text-zinc-400'}`
+                    `h-4 w-4 shrink-0 ${
+                      isActive ? (customAccentHex ? '' : styles.activeIcon) : 'text-zinc-400'
+                    }`
                   )}
                   <span>{meta.label}</span>
                 </span>
                 <span className="flex items-center gap-1.5 font-mono text-[10px] text-zinc-400">
-                  <span className={isActive ? styles.badge : ''}>{dirLabel}</span>
-                  {isActive && <Check className={`h-3.5 w-3.5 ${styles.activeIcon}`} />}
+                  <span
+                    className={isActive && !customAccentHex ? styles.badge : ''}
+                    style={isActive && customAccentHex ? { color: customAccentHex } : undefined}
+                  >
+                    {dirLabel}
+                  </span>
+                  {isActive && (
+                    <Check
+                      className={`h-3.5 w-3.5 ${customAccentHex ? '' : styles.activeIcon}`}
+                      style={customAccentHex ? { color: customAccentHex } : undefined}
+                    />
+                  )}
                 </span>
               </button>
             );

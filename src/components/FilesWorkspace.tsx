@@ -13,6 +13,7 @@ import {
   Film,
   Folder,
   FolderLock,
+  FolderOpen,
   FolderPlus,
   HardDrive,
   Image as ImageIcon,
@@ -45,6 +46,8 @@ import {
   SortState,
 } from '../lib/sorting';
 import { SortControl } from './SortControl';
+import { VideoPlayerModal } from './VideoPlayerModal';
+import { WallpaperPalette } from '../lib/artworkPalette';
 
 interface FilesWorkspaceProps {
   allEntries: DeviceFileEntry[];
@@ -66,6 +69,7 @@ interface FilesWorkspaceProps {
   onSetAsWallpaper: (entry: DeviceFileEntry) => Promise<void>;
   onAssignImageToTrack: (imgEntry: DeviceFileEntry) => void;
   wallpaperActive: boolean;
+  wallpaperPalette?: WallpaperPalette | null;
   gestureLockEnabled: boolean;
   lockSensitiveFolders: boolean;
   lockedFolderPaths: string[];
@@ -96,6 +100,7 @@ export const FilesWorkspace: React.FC<FilesWorkspaceProps> = ({
   onSetAsWallpaper,
   onAssignImageToTrack,
   wallpaperActive,
+  wallpaperPalette = null,
   gestureLockEnabled,
   lockSensitiveFolders,
   lockedFolderPaths,
@@ -144,6 +149,7 @@ export const FilesWorkspace: React.FC<FilesWorkspaceProps> = ({
   const [showNewFolder, setShowNewFolder] = useState(false);
   const [newFolderName, setNewFolderName] = useState('');
   const uploadInputRef = useRef<HTMLInputElement>(null);
+  const folderUploadInputRef = useRef<HTMLInputElement>(null);
   const swipeNavRef = useRef<{ x: number; y: number; active: boolean }>({
     x: 0,
     y: 0,
@@ -375,6 +381,8 @@ export const FilesWorkspace: React.FC<FilesWorkspaceProps> = ({
         getDateAdded: (e) => resolveEntryAddedAt(e, trackMetaMap[e.id], pdfStates[e.id]),
         getYear: (e) => resolveGenericFileYear(e, trackMetaMap[e.id], pdfStates[e.id]).year,
         getSize: (e) => e.size,
+        getFolderPath: (e) => e.folderPath,
+        getFileName: (e) => e.name,
       });
     }
     return list;
@@ -554,6 +562,16 @@ export const FilesWorkspace: React.FC<FilesWorkspaceProps> = ({
             </button>
             <button
               type="button"
+              onClick={() => folderUploadInputRef.current?.click()}
+              aria-label="Upload folder keeping structure"
+              title="Upload folder (keeps files inside their folders)"
+              className="flex min-h-[40px] items-center gap-1.5 rounded-xl border border-zinc-800 bg-zinc-900 px-3 text-xs font-medium text-zinc-100 hover:bg-zinc-800"
+            >
+              <FolderOpen className="h-4 w-4 text-amber-400" />
+              <span className="hidden sm:inline">Folder</span>
+            </button>
+            <button
+              type="button"
               onClick={() => uploadInputRef.current?.click()}
               aria-label="Add files"
               className="flex min-h-[40px] items-center gap-1.5 rounded-xl border border-zinc-800 bg-zinc-900 px-3 text-xs font-medium text-zinc-100 hover:bg-zinc-800"
@@ -574,6 +592,19 @@ export const FilesWorkspace: React.FC<FilesWorkspaceProps> = ({
             ref={uploadInputRef}
             type="file"
             multiple
+            className="hidden"
+            onChange={(e) => {
+              if (e.target.files && e.target.files.length > 0) {
+                void onUploadToFolder(currentPath, e.target.files);
+              }
+              e.target.value = '';
+            }}
+          />
+          <input
+            ref={folderUploadInputRef}
+            type="file"
+            multiple
+            {...({ webkitdirectory: '', directory: '' } as Record<string, string>)}
             className="hidden"
             onChange={(e) => {
               if (e.target.files && e.target.files.length > 0) {
@@ -657,7 +688,7 @@ export const FilesWorkspace: React.FC<FilesWorkspaceProps> = ({
             <SortControl
               value={sortState}
               onChange={handleSortChange}
-              options={['alpha', 'dateAdded', 'year', 'size']}
+              options={['folder', 'alpha', 'dateAdded', 'year', 'size']}
               accent="amber"
             />
           </div>
@@ -1479,8 +1510,20 @@ export const FilesWorkspace: React.FC<FilesWorkspaceProps> = ({
         </div>
       )}
 
-      {/* Media Preview Modal (Image / 4K GIF / Video) */}
-      {previewEntry && (
+      {/* Media Preview Modal (Pro Video Player for videos, preview modal for Image / 4K GIF / Other) */}
+      {previewEntry && previewEntry.category === 'video' && (
+        <VideoPlayerModal
+          entry={previewEntry}
+          videoPlaylist={visibleSafeEntries.filter((e) => e.category === 'video')}
+          deviceSubtitles={allEntries.filter((e) =>
+            ['srt', 'vtt', 'ass', 'ssa'].includes(e.extension.toLowerCase())
+          )}
+          accentColor={wallpaperActive && wallpaperPalette ? wallpaperPalette.accentLight : '#38bdf8'}
+          onSelectVideo={(next) => setPreviewEntry(next)}
+          onClose={() => setPreviewEntry(null)}
+        />
+      )}
+      {previewEntry && previewEntry.category !== 'video' && (
         <MediaPreviewModal
           entry={previewEntry}
           onClose={() => setPreviewEntry(null)}

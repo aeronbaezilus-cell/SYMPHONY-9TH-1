@@ -17,6 +17,17 @@ export interface DeviceFileEntry {
   parentHandle?: FileSystemDirectoryHandle;
   /** Direct File reference (from input picker or resolved from handle) */
   file?: File;
+  /** Capacitor native WebView URL for direct internal storage files */
+  nativeUrl?: string;
+  /** Native absolute path on Android internal storage */
+  nativePath?: string;
+}
+
+export interface AudiobookBookmark {
+  id: string;
+  timeSec: number;
+  label: string;
+  createdAt: number;
 }
 
 export interface TrackMetadata {
@@ -33,6 +44,9 @@ export interface TrackMetadata {
   lastPlayedAt: number;
   addedAt: number;
   isFavorite: boolean;
+  resumePositionSec?: number;
+  completed?: boolean;
+  bookmarks?: AudiobookBookmark[];
 }
 
 export type SmartPlaylistGroupBy = 'artist' | 'album' | 'genre';
@@ -218,6 +232,7 @@ export type MainWorkspace = 'audio' | 'pdf' | 'files' | 'wallpapers';
 
 export type AudioSubTab =
   | 'songs'
+  | 'audiobooks'
   | 'recent'
   | 'queue'
   | 'playing'

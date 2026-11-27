@@ -1,5 +1,6 @@
 import {
   AiVoiceReaderProfile,
+  AudiobookBookmark,
   GestureLockSettings,
   PdfDocState,
   PdfThemeId,
@@ -12,6 +13,7 @@ import {
 } from '../types';
 import { DEFAULT_GESTURE_LOCK_SETTINGS } from './gestureSecurity';
 import { normalizePdfThemeId } from './pdfEngine';
+import { StoredSubtitleTrack } from './subtitles';
 
 const DB_NAME = 'kurodeck_local_db_v1';
 const DB_VERSION = 1;
@@ -24,6 +26,8 @@ const STORES = {
   PLAYLISTS: 'playlists',
   FALLBACK_FILES: 'fallback_files',
 } as const;
+
+export const CURRENT_META_PARSER_VERSION = 2;
 
 export interface StoredTrackRecord {
   id: string;
@@ -38,7 +42,12 @@ export interface StoredTrackRecord {
   playCount: number;
   lastPlayedAt: number;
   addedAt: number;
+  originalFileDate?: number;
+  metaParserVersion?: number;
   isFavorite: boolean;
+  resumePositionSec?: number;
+  completed?: boolean;
+  bookmarks?: AudiobookBookmark[];
 }
 
 export interface StoredFallbackFile {
@@ -379,5 +388,29 @@ export function trackMetadataFromRecord(
     lastPlayedAt: rec?.lastPlayedAt || 0,
     addedAt: rec?.addedAt || fallbackAddedAt || Date.now(),
     isFavorite: rec?.isFavorite || false,
+    resumePositionSec: rec?.resumePositionSec || 0,
+    completed: rec?.completed || false,
+    bookmarks: Array.isArray(rec?.bookmarks) ? rec.bookmarks : [],
   };
+}
+
+export async function loadVideoSubtitles(videoId: string): Promise<StoredSubtitleTrack[]> {
+  if (!videoId) return [];
+  try {
+    return (await kvGet<StoredSubtitleTrack[]>(`subtitles:${videoId}`)) ?? [];
+  } catch {
+    return [];
+  }
+}
+
+export async function saveVideoSubtitles(
+  videoId: string,
+  tracks: StoredSubtitleTrack[]
+): Promise<void> {
+  if (!videoId) return;
+  try {
+    await kvSet(`subtitles:${videoId}`, tracks);
+  } catch {
+    // ignore storage errors
+  }
 }

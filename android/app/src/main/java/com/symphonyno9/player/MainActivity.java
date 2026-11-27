@@ -19,6 +19,7 @@ public class MainActivity extends BridgeActivity {
     @Override
     public void onCreate(Bundle savedInstanceState) {
         registerPlugin(MediaNotificationPlugin.class);
+        registerPlugin(InternalStoragePlugin.class);
         super.onCreate(savedInstanceState);
 
         // Let the Capacitor WebView initialize and paint its first frame

@@ -1,10 +1,56 @@
 import { DeviceFileEntry, FileCategory } from '../types';
 import { StoredFallbackFile } from './storage';
+import { compareFolderPaths, compareNatural } from './sorting';
 
-const AUDIO_EXTS = new Set(['mp3', 'flac', 'm4a', 'aac', 'wav', 'ogg', 'opus', 'weba', 'wma']);
+const AUDIO_EXTS = new Set([
+  'mp3',
+  'flac',
+  'm4a',
+  'm4b',
+  'aax',
+  'aac',
+  'wav',
+  'ogg',
+  'oga',
+  'opus',
+  'weba',
+  'wma',
+  'mpga',
+  'alac',
+]);
 const PDF_EXTS = new Set(['pdf']);
 const IMAGE_EXTS = new Set(['jpg', 'jpeg', 'png', 'gif', 'webp', 'avif', 'bmp', 'svg']);
 const VIDEO_EXTS = new Set(['mp4', 'webm', 'mkv', 'mov', 'm4v', 'avi']);
+
+/** Any uploaded/local audio file above 15 minutes (900s) is automatically leveled as an audiobook. */
+export const AUDIOBOOK_MIN_DURATION_SEC = 15 * 60;
+
+export function isAudiobookDuration(durationSec?: number | null): boolean {
+  return typeof durationSec === 'number' && Number.isFinite(durationSec) && durationSec > AUDIOBOOK_MIN_DURATION_SEC;
+}
+
+export async function probeAudioDuration(file: File): Promise<number> {
+  return new Promise<number>((resolve) => {
+    const audio = new Audio();
+    const url = URL.createObjectURL(file);
+    let settled = false;
+    const finish = (val: number) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      audio.onloadedmetadata = null;
+      audio.onerror = null;
+      audio.removeAttribute('src');
+      URL.revokeObjectURL(url);
+      resolve(Number.isFinite(val) && val > 0 ? val : 0);
+    };
+    const timer = setTimeout(() => finish(0), 6500);
+    audio.preload = 'metadata';
+    audio.onloadedmetadata = () => finish(audio.duration);
+    audio.onerror = () => finish(0);
+    audio.src = url;
+  });
+}
 
 export function getExtension(filename: string): string {
   const idx = filename.lastIndexOf('.');
@@ -168,7 +214,12 @@ export async function scanDirectoryHandle(
   }
 
   await walk(rootHandle, '');
-  return { entries, folders: Array.from(folderSet).sort() };
+  entries.sort((a, b) => {
+    const fCmp = compareFolderPaths(a.folderPath, b.folderPath);
+    if (fCmp !== 0) return fCmp;
+    return compareNatural(a.name, b.name);
+  });
+  return { entries, folders: Array.from(folderSet).sort(compareFolderPaths) };
 }
 
 export function fileListToEntries(files: FileList | File[]): {
@@ -221,7 +272,13 @@ export function fileListToEntries(files: FileList | File[]): {
     });
   }
 
-  return { entries, folders: Array.from(folderSet).sort(), fallbackRecords };
+  entries.sort((a, b) => {
+    const fCmp = compareFolderPaths(a.folderPath, b.folderPath);
+    if (fCmp !== 0) return fCmp;
+    return compareNatural(a.name, b.name);
+  });
+
+  return { entries, folders: Array.from(folderSet).sort(compareFolderPaths), fallbackRecords };
 }
 
 export function fallbackRecordsToEntries(records: StoredFallbackFile[]): {
@@ -255,7 +312,25 @@ export function fallbackRecordsToEntries(records: StoredFallbackFile[]): {
       file,
     };
   });
-  return { entries, folders: Array.from(folderSet).sort() };
+  entries.sort((a, b) => {
+    const fCmp = compareFolderPaths(a.folderPath, b.folderPath);
+    if (fCmp !== 0) return fCmp;
+    return compareNatural(a.name, b.name);
+  });
+  return { entries, folders: Array.from(folderSet).sort(compareFolderPaths) };
+}
+
+export function findFolderCoverEntry(folderImages: DeviceFileEntry[]): DeviceFileEntry | undefined {
+  if (folderImages.length === 0) return undefined;
+  const preferredNames = ['cover', 'folder', 'album', 'front', 'artwork', 'albumart', 'thumb'];
+  for (const pref of preferredNames) {
+    const match = folderImages.find((img) => {
+      const base = img.name.replace(/\.[^.]+$/, '').toLowerCase();
+      return base === pref || base.startsWith(`${pref}_`) || base.startsWith(`${pref}-`);
+    });
+    if (match) return match;
+  }
+  return undefined;
 }
 
 export async function resolveEntryFile(entry: DeviceFileEntry): Promise<File | null> {
@@ -269,7 +344,21 @@ export async function resolveEntryFile(entry: DeviceFileEntry): Promise<File | n
       return entry.file ?? null;
     }
   }
-  return entry.file ?? null;
+  if (entry.file) return entry.file;
+  if (entry.nativeUrl) {
+    try {
+      const res = await fetch(entry.nativeUrl);
+      if (!res.ok) return null;
+      const blob = await res.blob();
+      return new File([blob], entry.name, {
+        type: entry.mimeType || blob.type,
+        lastModified: entry.lastModified,
+      });
+    } catch {
+      return null;
+    }
+  }
+  return null;
 }
 
 export async function writeBytesToFileHandle(
@@ -350,15 +439,25 @@ export async function writeUploadedFilesToDirectory(
   files: FileList | File[]
 ): Promise<number> {
   let count = 0;
-  let dir = rootHandle;
+  let baseDir = rootHandle;
   if (folderPath) {
     for (const seg of folderPath.split('/').filter(Boolean)) {
-      dir = await dir.getDirectoryHandle(seg, { create: true });
+      baseDir = await baseDir.getDirectoryHandle(seg, { create: true });
     }
   }
   for (const file of Array.from(files)) {
     try {
-      const fh = await dir.getFileHandle(file.name, { create: true });
+      // Keep uploaded files inside their relative folders when uploaded as a folder or nested batch
+      const rel = (file as File & { webkitRelativePath?: string }).webkitRelativePath || '';
+      const relParts = rel.split('/').filter(Boolean);
+      let targetDir = baseDir;
+      if (relParts.length > 1) {
+        const subSegs = relParts.slice(0, -1);
+        for (const seg of subSegs) {
+          targetDir = await targetDir.getDirectoryHandle(seg, { create: true });
+        }
+      }
+      const fh = await targetDir.getFileHandle(file.name, { create: true });
       const writable = await fh.createWritable();
       await writable.write(await file.arrayBuffer());
       await writable.close();
