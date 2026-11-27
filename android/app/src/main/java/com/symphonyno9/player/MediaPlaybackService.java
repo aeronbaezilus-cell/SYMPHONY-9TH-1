@@ -9,6 +9,10 @@ import android.content.Intent;
 import android.content.pm.ServiceInfo;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
+import android.graphics.Canvas;
+import android.graphics.drawable.Drawable;
+import android.os.Bundle;
+import androidx.core.content.ContextCompat;
 import android.os.Build;
 import android.os.IBinder;
 import android.support.v4.media.MediaMetadataCompat;
@@ -30,6 +34,10 @@ public class MediaPlaybackService extends Service {
     public static final String ACTION_PREV = "com.symphonyno9.player.ACTION_PREV";
     public static final String ACTION_NEXT = "com.symphonyno9.player.ACTION_NEXT";
     public static final String ACTION_STOP = "com.symphonyno9.player.ACTION_STOP";
+    public static final String ACTION_FAVORITE = "com.symphonyno9.player.ACTION_FAVORITE";
+    public static final String ACTION_CLOSE = "com.symphonyno9.player.ACTION_CLOSE";
+    public static final String CUSTOM_FAVORITE = "favorite";
+    public static final String CUSTOM_CLOSE = "close";
 
     public static final String EXTRA_TITLE = "title";
     public static final String EXTRA_ARTIST = "artist";
@@ -38,10 +46,13 @@ public class MediaPlaybackService extends Service {
     public static final String EXTRA_DURATION_MS = "durationMs";
     public static final String EXTRA_POSITION_MS = "positionMs";
     public static final String EXTRA_ARTWORK_BASE64 = "artworkBase64";
+    public static final String EXTRA_ARTWORK_CHANGED = "artworkChanged";
+    public static final String EXTRA_IS_FAVORITE = "isFavorite";
 
     private MediaSessionCompat mediaSession;
     private Bitmap lastArtworkBitmap;
     private String lastArtworkSignature = "";
+    private Bitmap defaultArtworkBitmap;
 
     @Override
     public void onCreate() {
@@ -81,6 +92,17 @@ public class MediaPlaybackService extends Service {
                 stopForegroundCompat();
                 stopSelf();
             }
+
+            @Override
+            public void onCustomAction(String action, Bundle extras) {
+                if (CUSTOM_FAVORITE.equals(action)) {
+                    MediaNotificationPlugin.dispatchMediaAction("favorite", -1);
+                } else if (CUSTOM_CLOSE.equals(action)) {
+                    MediaNotificationPlugin.dispatchMediaAction("close", -1);
+                    stopForegroundCompat();
+                    stopSelf();
+                }
+            }
         });
         mediaSession.setActive(true);
     }
@@ -107,6 +129,16 @@ public class MediaPlaybackService extends Service {
             MediaNotificationPlugin.dispatchMediaAction("next", -1);
             return START_STICKY;
         }
+        if (ACTION_FAVORITE.equals(action)) {
+            MediaNotificationPlugin.dispatchMediaAction("favorite", -1);
+            return START_STICKY;
+        }
+        if (ACTION_CLOSE.equals(action)) {
+            MediaNotificationPlugin.dispatchMediaAction("close", -1);
+            stopForegroundCompat();
+            stopSelf();
+            return START_NOT_STICKY;
+        }
         if (ACTION_STOP.equals(action)) {
             stopForegroundCompat();
             stopSelf();
@@ -121,8 +153,13 @@ public class MediaPlaybackService extends Service {
             long durationMs = intent.getLongExtra(EXTRA_DURATION_MS, 0L);
             long positionMs = intent.getLongExtra(EXTRA_POSITION_MS, 0L);
             String artData = intent.getStringExtra(EXTRA_ARTWORK_BASE64);
+            boolean artChanged = intent.getBooleanExtra(EXTRA_ARTWORK_CHANGED, true);
+            boolean isFavorite = intent.getBooleanExtra(EXTRA_IS_FAVORITE, false);
 
-            Bitmap artBitmap = resolveArtworkBitmap(artData);
+            // Re-use the last decoded cover when JS did not resend it (keeps Intents small)
+            Bitmap artBitmap = (!artChanged && lastArtworkBitmap != null)
+                ? lastArtworkBitmap
+                : resolveArtworkBitmap(artData);
             updateSessionAndNotification(
                 title != null ? title : "Symphony No. 9",
                 artist != null ? artist : "Local Audio",
@@ -130,7 +167,8 @@ public class MediaPlaybackService extends Service {
                 isPlaying,
                 durationMs,
                 positionMs,
-                artBitmap
+                artBitmap,
+                isFavorite
             );
         }
 
@@ -160,6 +198,25 @@ public class MediaPlaybackService extends Service {
                 // Fall back to app icon below
             }
         }
+        lastArtworkSignature = "";
+        lastArtworkBitmap = getDefaultArtwork();
+        return lastArtworkBitmap;
+    }
+
+    private Bitmap getDefaultArtwork() {
+        if (defaultArtworkBitmap != null) return defaultArtworkBitmap;
+        try {
+            Drawable d = ContextCompat.getDrawable(this, R.drawable.ic_default_art);
+            if (d != null) {
+                Bitmap bmp = Bitmap.createBitmap(512, 512, Bitmap.Config.ARGB_8888);
+                Canvas c = new Canvas(bmp);
+                d.setBounds(0, 0, 512, 512);
+                d.draw(c);
+                defaultArtworkBitmap = bmp;
+                return bmp;
+            }
+        } catch (Exception ignored) {
+        }
         return BitmapFactory.decodeResource(getResources(), R.mipmap.ic_launcher);
     }
 
@@ -170,7 +227,8 @@ public class MediaPlaybackService extends Service {
         boolean isPlaying,
         long durationMs,
         long positionMs,
-        Bitmap artBitmap
+        Bitmap artBitmap,
+        boolean isFavorite
     ) {
         MediaMetadataCompat.Builder metaBuilder = new MediaMetadataCompat.Builder()
             .putString(MediaMetadataCompat.METADATA_KEY_TITLE, title)
@@ -196,9 +254,20 @@ public class MediaPlaybackService extends Service {
             PlaybackStateCompat.ACTION_STOP;
 
         int state = isPlaying ? PlaybackStateCompat.STATE_PLAYING : PlaybackStateCompat.STATE_PAUSED;
+        // Android 13+ media card: custom actions fill the left (heart) and right (close) slots
         PlaybackStateCompat playbackState = new PlaybackStateCompat.Builder()
             .setActions(actions)
             .setState(state, Math.max(0L, positionMs), isPlaying ? 1.0f : 0.0f)
+            .addCustomAction(new PlaybackStateCompat.CustomAction.Builder(
+                CUSTOM_FAVORITE,
+                isFavorite ? "Remove from favorites" : "Add to favorites",
+                isFavorite ? R.drawable.ic_media_favorite : R.drawable.ic_media_favorite_border
+            ).build())
+            .addCustomAction(new PlaybackStateCompat.CustomAction.Builder(
+                CUSTOM_CLOSE,
+                "Close",
+                R.drawable.ic_media_close
+            ).build())
             .build();
         mediaSession.setPlaybackState(playbackState);
 
@@ -214,6 +283,8 @@ public class MediaPlaybackService extends Service {
         PendingIntent prevIntent = serviceActionIntent(ACTION_PREV, 1);
         PendingIntent toggleIntent = serviceActionIntent(isPlaying ? ACTION_PAUSE : ACTION_PLAY, 2);
         PendingIntent nextIntent = serviceActionIntent(ACTION_NEXT, 3);
+        PendingIntent favIntent = serviceActionIntent(ACTION_FAVORITE, 4);
+        PendingIntent closeIntent = serviceActionIntent(ACTION_CLOSE, 5);
 
         Notification notification = new NotificationCompat.Builder(this, CHANNEL_ID)
             .setContentTitle(title)
@@ -223,6 +294,7 @@ public class MediaPlaybackService extends Service {
             .setLargeIcon(artBitmap)
             .setContentIntent(contentIntent)
             .setOngoing(isPlaying)
+            .setDeleteIntent(closeIntent)
             .setOnlyAlertOnce(true)
             .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
             .addAction(R.drawable.ic_media_prev, "Previous", prevIntent)
@@ -232,6 +304,12 @@ public class MediaPlaybackService extends Service {
                 toggleIntent
             )
             .addAction(R.drawable.ic_media_next, "Next", nextIntent)
+            .addAction(
+                isFavorite ? R.drawable.ic_media_favorite : R.drawable.ic_media_favorite_border,
+                isFavorite ? "Unfavorite" : "Favorite",
+                favIntent
+            )
+            .addAction(R.drawable.ic_media_close, "Close", closeIntent)
             .setStyle(
                 new MediaStyle()
                     .setMediaSession(mediaSession.getSessionToken())

@@ -31,6 +31,7 @@ import {
   CURRENT_META_PARSER_VERSION,
   DEFAULT_PERMISSIONS,
   DEFAULT_WALLPAPER_CONFIG,
+  StoredFallbackFile,
   StoredTrackRecord,
   deleteFallbackFile,
   deletePdfState,
@@ -120,8 +121,10 @@ import { PWAInstallButton } from './components/PWAInstallButton';
 import {
   blobToLockScreenDataUrl,
   clearAndroidMediaNotification,
+  isNativeMediaAvailable,
   subscribeNativeMediaActions,
   syncAndroidMediaNotification,
+  syncNativePositionNow,
   updateAndroidMediaPosition,
 } from './lib/mediaNotification';
 
@@ -238,6 +241,7 @@ export default function App() {
   const entriesRef = useRef<DeviceFileEntry[]>([]);
   entriesRef.current = entries;
   const currentTrackIdRef = useRef<string | null>(null);
+  const toggleFavoriteRef = useRef<(id: string) => Promise<void>>(async () => {});
   currentTrackIdRef.current = currentTrackId;
   const openPdfEntryRef = useRef<DeviceFileEntry | null>(null);
   openPdfEntryRef.current = openPdfEntry;
@@ -707,6 +711,12 @@ export default function App() {
   // Initial Hydrate from IndexedDB
   useEffect(() => {
     let cancelled = false;
+    // Ask the WebView to treat our storage as persistent so uploads are not evicted
+    try {
+      void navigator.storage?.persist?.();
+    } catch {
+      // ignore
+    }
     void (async () => {
       const [
         perms,
@@ -1565,13 +1575,26 @@ export default function App() {
     [showToast]
   );
 
+  // Save picked files to local storage; report instead of silently losing them
+  const saveFallbackFilesSafely = async (records: StoredFallbackFile[], patch?: (i: number) => Partial<StoredFallbackFile>) => {
+    let failed = 0;
+    for (let i = 0; i < records.length; i++) {
+      try {
+        await saveFallbackFile({ ...records[i], ...(patch ? patch(i) : {}) });
+      } catch {
+        failed += 1;
+      }
+    }
+    if (failed > 0) {
+      showToast(`${failed} file(s) could not be saved for next launch (storage full?)`);
+    }
+  };
+
   // Mobile fallback folder picker (keeps all nested folders & internal folder order)
   const handlePickFallbackDirectory = async (files: FileList) => {
     const { entries: nextEntries, folders: nextFolders, fallbackRecords } =
       fileListToEntries(files);
-    for (const rec of fallbackRecords) {
-      await saveFallbackFile(rec);
-    }
+    await saveFallbackFilesSafely(fallbackRecords);
     setEntries((prev) => {
       const map = new Map(prev.map((p) => [p.id, p]));
       for (const e of nextEntries) map.set(e.id, e);
@@ -1631,16 +1654,11 @@ export default function App() {
     }
     const nextFolders = Array.from(folderSet).sort(compareFolderPaths);
 
-    for (let i = 0; i < fallbackRecords.length; i++) {
-      const rec = fallbackRecords[i];
-      const patched = nextEntries[i];
-      await saveFallbackFile({
-        ...rec,
-        id: patched.id,
-        folderPath: patched.folderPath,
-        relativePath: patched.relativePath,
-      });
-    }
+    await saveFallbackFilesSafely(fallbackRecords, (i) => ({
+      id: nextEntries[i].id,
+      folderPath: nextEntries[i].folderPath,
+      relativePath: nextEntries[i].relativePath,
+    }));
 
     const now = Date.now();
     for (const e of nextEntries) {
@@ -1996,6 +2014,7 @@ export default function App() {
       audioRef.current.currentTime = clamped;
       setCurrentTime(clamped);
       updateAndroidMediaPosition(dur, clamped, !audioRef.current.paused);
+      syncNativePositionNow(clamped, dur, !audioRef.current.paused);
     };
 
     const onStop = () => {
@@ -2007,7 +2026,7 @@ export default function App() {
       setCurrentTime(0);
     };
 
-    if ('mediaSession' in navigator) {
+    if (!isNativeMediaAvailable() && 'mediaSession' in navigator) {
       const safeSetHandler = (
         action: MediaSessionAction,
         handler: MediaSessionActionHandler | null
@@ -2046,6 +2065,14 @@ export default function App() {
       onNext: handleNextTrack,
       onSeekTo,
       onStop,
+      onFavorite: () => {
+        const id = currentTrackIdRef.current;
+        if (id) void toggleFavoriteRef.current(id);
+      },
+      onClose: () => {
+        onStop();
+        void clearAndroidMediaNotification();
+      },
     });
 
     return () => {
@@ -2064,6 +2091,10 @@ export default function App() {
     ? trackRecords[currentTrackId]?.artist || '<unknown>'
     : '';
   const activeTrackAlbum = currentTrackId ? trackRecords[currentTrackId]?.album || '' : '';
+  const activeTrackIsFavorite = currentTrackId
+    ? Boolean(trackRecords[currentTrackId]?.isFavorite)
+    : false;
+  const lastNotifiedCoverRef = useRef<{ trackId: string; hasCover: boolean } | null>(null);
 
   useEffect(() => {
     if (!currentTrackId) {
@@ -2075,7 +2106,14 @@ export default function App() {
     const sync = async () => {
       const dataUrl = activeCoverBlob ? await blobToLockScreenDataUrl(activeCoverBlob) : null;
       if (cancelled) return;
+      // Only ship the cover to the native service when it actually changed
+      const prevCover = lastNotifiedCoverRef.current;
+      const artworkChanged =
+        !prevCover || prevCover.trackId !== currentTrackId || prevCover.hasCover !== Boolean(dataUrl);
+      lastNotifiedCoverRef.current = { trackId: currentTrackId, hasCover: Boolean(dataUrl) };
       await syncAndroidMediaNotification({
+        isFavorite: activeTrackIsFavorite,
+        artworkChanged,
         title: activeTrackTitle,
         artist: activeTrackArtist,
         album: activeTrackAlbum,
@@ -2096,6 +2134,7 @@ export default function App() {
     activeTrackArtist,
     activeTrackAlbum,
     activeCoverBlob,
+    activeTrackIsFavorite,
     isPlaying,
     duration,
   ]);
@@ -2117,7 +2156,14 @@ export default function App() {
 
   const handleSeek = (sec: number) => {
     setCurrentTime(sec);
-    if (audioRef.current) audioRef.current.currentTime = sec;
+    if (audioRef.current) {
+      audioRef.current.currentTime = sec;
+      syncNativePositionNow(
+        sec,
+        Number.isFinite(audioRef.current.duration) ? audioRef.current.duration : 0,
+        !audioRef.current.paused
+      );
+    }
   };
 
   const handleVolumeChange = (vol: number) => {
@@ -2145,8 +2191,10 @@ export default function App() {
       isFavorite: !(prev?.isFavorite || false),
     };
     await saveTrackRecord(updated);
+    trackRecordsRef.current = { ...trackRecordsRef.current, [trackId]: updated };
     setTrackRecords((r) => ({ ...r, [trackId]: updated }));
   };
+  toggleFavoriteRef.current = handleToggleFavorite;
 
   const handleSaveTrackMetadata = async (
     entryId: string,
@@ -2320,16 +2368,11 @@ export default function App() {
         }
       }
     }
-    for (let i = 0; i < fallbackRecords.length; i++) {
-      const rec = fallbackRecords[i];
-      const patched = patchedEntries[i];
-      await saveFallbackFile({
-        ...rec,
-        id: patched.id,
-        folderPath: patched.folderPath,
-        relativePath: patched.relativePath,
-      });
-    }
+    await saveFallbackFilesSafely(fallbackRecords, (i) => ({
+      id: patchedEntries[i].id,
+      folderPath: patchedEntries[i].folderPath,
+      relativePath: patchedEntries[i].relativePath,
+    }));
     setEntries((prev) => {
       const map = new Map(prev.map((p) => [p.id, p]));
       for (const e of patchedEntries) map.set(e.id, e);

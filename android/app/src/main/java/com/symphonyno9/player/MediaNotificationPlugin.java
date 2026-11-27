@@ -45,6 +45,8 @@ public class MediaNotificationPlugin extends Plugin {
         if (artwork != null && !artwork.isEmpty()) {
             intent.putExtra(MediaPlaybackService.EXTRA_ARTWORK_BASE64, artwork);
         }
+        intent.putExtra(MediaPlaybackService.EXTRA_ARTWORK_CHANGED, Boolean.TRUE.equals(call.getBoolean("artworkChanged", true)));
+        intent.putExtra(MediaPlaybackService.EXTRA_IS_FAVORITE, Boolean.TRUE.equals(call.getBoolean("isFavorite", false)));
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             ctx.startForegroundService(intent);

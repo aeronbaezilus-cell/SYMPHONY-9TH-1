@@ -11,6 +11,8 @@ interface NativeMediaPlugin {
     durationMs: number;
     positionMs: number;
     artworkBase64?: string;
+    artworkChanged?: boolean;
+    isFavorite?: boolean;
   }) => Promise<void>;
   clearMedia: () => Promise<void>;
   addListener?: (
@@ -36,8 +38,31 @@ function getNativeMediaPlugin(): NativeMediaPlugin | null {
 
 const cachedArtworkDataUrl = new WeakMap<Blob, string>();
 
+type NativeUpdate = Parameters<NativeMediaPlugin['updateMedia']>[0];
+let lastNativeUpdate: NativeUpdate | null = null;
+
+export function isNativeMediaAvailable(): boolean {
+  return getNativeMediaPlugin() !== null;
+}
+
+/** Push the current playhead to the native card (call after a seek / track resume). */
+export function syncNativePositionNow(positionSec: number, durationSec: number, isPlaying: boolean) {
+  const plugin = getNativeMediaPlugin();
+  if (!plugin || !lastNativeUpdate) return;
+  const payload: NativeUpdate = {
+    ...lastNativeUpdate,
+    isPlaying,
+    durationMs: Math.max(0, Math.round((Number.isFinite(durationSec) ? durationSec : 0) * 1000)),
+    positionMs: Math.max(0, Math.round((Number.isFinite(positionSec) ? positionSec : 0) * 1000)),
+    artworkBase64: undefined,
+    artworkChanged: false,
+  };
+  lastNativeUpdate = payload;
+  void plugin.updateMedia(payload).catch(() => {});
+}
+
 /**
- * Converts a cover Blob into a high-res square JPEG Data URL (`1024x1024`) so
+ * Converts a cover Blob into a square JPEG Data URL (max 600x600, small enough for an Android Intent) so
  * Android SystemUI (Lock Screen & Media Notification) can render it across processes
  * without failing on transient `blob:` URLs.
  */
@@ -55,7 +80,7 @@ export async function blobToLockScreenDataUrl(blob: Blob): Promise<string | null
         el.src = objUrl;
       });
 
-      const targetSize = Math.min(1024, Math.max(512, Math.max(img.naturalWidth, img.naturalHeight)));
+      const targetSize = Math.min(600, Math.max(256, Math.max(img.naturalWidth, img.naturalHeight)));
       const canvas = document.createElement('canvas');
       canvas.width = targetSize;
       canvas.height = targetSize;
@@ -73,7 +98,7 @@ export async function blobToLockScreenDataUrl(blob: Blob): Promise<string | null
       ctx.fillRect(0, 0, targetSize, targetSize);
       ctx.drawImage(img, dx, dy, drawW, drawH);
 
-      const dataUrl = canvas.toDataURL('image/jpeg', 0.92);
+      const dataUrl = canvas.toDataURL('image/jpeg', 0.85);
       cachedArtworkDataUrl.set(blob, dataUrl);
       return dataUrl;
     } finally {
@@ -92,10 +117,16 @@ export async function syncAndroidMediaNotification(params: {
   durationSec: number;
   positionSec: number;
   artworkDataUrl?: string | null;
+  isFavorite?: boolean;
+  artworkChanged?: boolean;
 }) {
   const { title, artist, album, isPlaying, durationSec, positionSec, artworkDataUrl } = params;
+  const isFavorite = Boolean(params.isFavorite);
+  const nativePlugin = getNativeMediaPlugin();
 
-  if ('mediaSession' in navigator) {
+  // In the APK the native notification is the only media card. Also publishing a
+  // WebView MediaSession would create a SECOND, plainer card (the two dots on the lock screen).
+  if (!nativePlugin && 'mediaSession' in navigator) {
     const artworkList: MediaImage[] = artworkDataUrl
       ? [
           { src: artworkDataUrl, sizes: '512x512', type: 'image/jpeg' },
@@ -131,18 +162,21 @@ export async function syncAndroidMediaNotification(params: {
     }
   }
 
-  const nativePlugin = getNativeMediaPlugin();
   if (nativePlugin) {
     try {
-      await nativePlugin.updateMedia({
+      const payload: NativeUpdate = {
         title,
-        artist: artist === '<unknown>' ? 'Symphony No. 9' : artist,
-        album: album || 'Symphony No. 9',
+        artist: artist || '<unknown>',
+        album: album || '',
         isPlaying,
-        durationMs: Math.max(0, Math.round(durationSec * 1000)),
-        positionMs: Math.max(0, Math.round(positionSec * 1000)),
-        artworkBase64: artworkDataUrl || undefined,
-      });
+        durationMs: Math.max(0, Math.round((Number.isFinite(durationSec) ? durationSec : 0) * 1000)),
+        positionMs: Math.max(0, Math.round((Number.isFinite(positionSec) ? positionSec : 0) * 1000)),
+        artworkBase64: params.artworkChanged === false ? undefined : artworkDataUrl || undefined,
+        artworkChanged: params.artworkChanged !== false,
+        isFavorite,
+      };
+      lastNativeUpdate = payload;
+      await nativePlugin.updateMedia(payload);
     } catch {
       // ignore if native service isn't ready
     }
@@ -150,6 +184,7 @@ export async function syncAndroidMediaNotification(params: {
 }
 
 export function updateAndroidMediaPosition(durationSec: number, positionSec: number, isPlaying: boolean) {
+  if (getNativeMediaPlugin()) return; // native card interpolates the playhead by itself
   if ('mediaSession' in navigator && typeof navigator.mediaSession.setPositionState === 'function') {
     if (Number.isFinite(durationSec) && durationSec > 0) {
       try {
@@ -166,6 +201,7 @@ export function updateAndroidMediaPosition(durationSec: number, positionSec: num
 }
 
 export async function clearAndroidMediaNotification() {
+  lastNativeUpdate = null;
   if ('mediaSession' in navigator) {
     navigator.mediaSession.metadata = null;
     navigator.mediaSession.playbackState = 'none';
@@ -187,6 +223,8 @@ export function subscribeNativeMediaActions(handlers: {
   onNext: () => void;
   onSeekTo: (positionSec: number) => void;
   onStop: () => void;
+  onFavorite?: () => void;
+  onClose?: () => void;
 }): () => void {
   const nativePlugin = getNativeMediaPlugin();
   if (!nativePlugin?.addListener) return () => {};
@@ -217,6 +255,12 @@ export function subscribeNativeMediaActions(handlers: {
           break;
         case 'stop':
           handlers.onStop();
+          break;
+        case 'favorite':
+          handlers.onFavorite?.();
+          break;
+        case 'close':
+          (handlers.onClose || handlers.onStop)();
           break;
       }
     });
