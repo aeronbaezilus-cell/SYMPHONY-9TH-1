@@ -294,7 +294,36 @@ Requirements:
 
   if (!IS_PROD) {
     const vite = await createViteServer({
-      server: { middlewareMode: true },
+      plugins: [
+        {
+          name: 'symphony-disable-hmr-ws',
+          enforce: 'post',
+          transform(code, id) {
+            const normalizedId = id.replace(/\\/g, '/');
+            if (
+              normalizedId.includes('vite/dist/client/client.mjs') &&
+              code.includes('transport.connect(')
+            ) {
+              return {
+                code: code
+                  .replace(
+                    'transport.connect(createHMRHandler(handleMessage));',
+                    '/* HMR WebSocket disabled */'
+                  )
+                  .replace(
+                    'setupForwardConsoleHandler(transport, forwardConsole);',
+                    '/* Forward console disabled */'
+                  ),
+                map: null,
+              };
+            }
+          },
+        },
+      ],
+      server: {
+        middlewareMode: true,
+        hmr: false,
+      },
       appType: 'spa',
     });
     app.use(vite.middlewares);
