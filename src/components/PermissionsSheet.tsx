@@ -7,10 +7,12 @@ import {
   FolderOpen,
   HardDrive,
   Image as ImageIcon,
+  Layers,
   Lock,
   Music,
   RefreshCw,
   ShieldCheck,
+  Trash2,
   Unlock,
   Upload,
   X,
@@ -30,6 +32,7 @@ interface PermissionsSheetProps {
   reconciledDeletionsCount: number;
   nativeObserverActive: boolean;
   onTogglePermission: (key: keyof PermissionState) => void;
+  onToggleDisplayOverOtherApps: () => Promise<void>;
   onConnectLiveFolder: (onFallbackFolderTrigger?: () => void) => Promise<void>;
   onPickFallbackDirectory: (files: FileList) => Promise<void>;
   onPickMultipleFiles: (files: FileList) => Promise<void>;
@@ -40,6 +43,7 @@ interface PermissionsSheetProps {
   isSecurityUnlocked: boolean;
   onOpenGestureSecurity: () => void;
   onExportStandaloneHtml: () => void;
+  onClearAllUploadedData: () => Promise<void>;
 }
 
 export const PermissionsSheet: React.FC<PermissionsSheetProps> = ({
@@ -52,6 +56,7 @@ export const PermissionsSheet: React.FC<PermissionsSheetProps> = ({
   reconciledDeletionsCount,
   nativeObserverActive,
   onTogglePermission,
+  onToggleDisplayOverOtherApps,
   onConnectLiveFolder,
   onPickFallbackDirectory,
   onPickMultipleFiles,
@@ -62,6 +67,7 @@ export const PermissionsSheet: React.FC<PermissionsSheetProps> = ({
   isSecurityUnlocked,
   onOpenGestureSecurity,
   onExportStandaloneHtml,
+  onClearAllUploadedData,
 }) => {
   const dirInputRef = useRef<HTMLInputElement>(null);
   const filesInputRef = useRef<HTMLInputElement>(null);
@@ -207,17 +213,31 @@ export const PermissionsSheet: React.FC<PermissionsSheetProps> = ({
               </button>
 
               {totalFilesCount > 0 && (
-                <button
-                  type="button"
-                  onClick={() => {
-                    onRescanOriginalMetadata();
-                    onClose();
-                  }}
-                  className="flex min-h-[44px] items-center justify-center gap-2 rounded-xl border border-amber-500/35 bg-amber-500/10 px-4 py-2.5 text-sm font-medium text-amber-200 hover:bg-amber-500/20 transition-colors sm:col-span-2"
-                >
-                  <ImageIcon className="h-4 w-4 shrink-0" />
-                  <span>Re-scan All Original Art &amp; Song Dates</span>
-                </button>
+                <>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onRescanOriginalMetadata();
+                      onClose();
+                    }}
+                    className="flex min-h-[44px] items-center justify-center gap-2 rounded-xl border border-amber-500/35 bg-amber-500/10 px-4 py-2.5 text-sm font-medium text-amber-200 hover:bg-amber-500/20 transition-colors sm:col-span-2"
+                  >
+                    <ImageIcon className="h-4 w-4 shrink-0" />
+                    <span>Re-scan All Original Art &amp; Song Dates</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => {
+                      void onClearAllUploadedData();
+                      onClose();
+                    }}
+                    className="flex min-h-[44px] items-center justify-center gap-2 rounded-xl border border-rose-500/35 bg-rose-500/10 px-4 py-2.5 text-sm font-medium text-rose-200 hover:bg-rose-500/20 transition-colors sm:col-span-2"
+                  >
+                    <Trash2 className="h-4 w-4 shrink-0" />
+                    <span>Delete All Uploaded Media &amp; Reset Library</span>
+                  </button>
+                </>
               )}
             </div>
 
@@ -319,7 +339,7 @@ export const PermissionsSheet: React.FC<PermissionsSheetProps> = ({
               <div className="flex items-center gap-4">
                 <HardDrive className="h-5 w-5 shrink-0 text-zinc-300" />
                 <div>
-                  <p className="text-base text-zinc-100">All files & PDFs management</p>
+                  <p className="text-base text-zinc-100">All files &amp; PDFs management</p>
                   <p className="text-xs text-zinc-400">
                     {permissions.allFilesAccess
                       ? 'Allowed to read, rename, move & delete all internal storage files'
@@ -335,6 +355,35 @@ export const PermissionsSheet: React.FC<PermissionsSheetProps> = ({
                 <span
                   className={`block h-5 w-5 rounded-full bg-zinc-950 transition-transform ${
                     permissions.allFilesAccess ? 'translate-x-5' : 'translate-x-0'
+                  }`}
+                />
+              </span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => void onToggleDisplayOverOtherApps()}
+              className="flex w-full min-h-[56px] items-center justify-between gap-4 rounded-xl px-2 py-2 text-left hover:bg-zinc-900/70"
+            >
+              <div className="flex items-center gap-4">
+                <Layers className="h-5 w-5 shrink-0 text-zinc-300" />
+                <div>
+                  <p className="text-base text-zinc-100">Display over other apps</p>
+                  <p className="text-xs text-zinc-400">
+                    {permissions.displayOverOtherApps
+                      ? 'Floating mini-player overlay active across other apps'
+                      : 'Tap to grant overlay access & float player controls'}
+                  </p>
+                </div>
+              </div>
+              <span
+                className={`h-6 w-11 shrink-0 rounded-full p-0.5 transition-colors ${
+                  permissions.displayOverOtherApps ? 'bg-amber-300' : 'bg-zinc-700'
+                }`}
+              >
+                <span
+                  className={`block h-5 w-5 rounded-full bg-zinc-950 transition-transform ${
+                    permissions.displayOverOtherApps ? 'translate-x-5' : 'translate-x-0'
                   }`}
                 />
               </span>

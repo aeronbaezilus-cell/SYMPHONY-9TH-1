@@ -30,6 +30,28 @@ public class MediaNotificationPlugin extends Plugin {
         plugin.notifyListeners("mediaAction", data);
     }
 
+    private long getLongCompat(PluginCall call, String key, long fallback) {
+        Object raw = call.getData().opt(key);
+        if (raw instanceof Number) {
+            double val = ((Number) raw).doubleValue();
+            if (!Double.isNaN(val) && !Double.isInfinite(val)) {
+                return Math.max(0L, Math.round(val));
+            }
+        }
+        return fallback;
+    }
+
+    private float getFloatCompat(PluginCall call, String key, float fallback) {
+        Object raw = call.getData().opt(key);
+        if (raw instanceof Number) {
+            float val = ((Number) raw).floatValue();
+            if (!Float.isNaN(val) && !Float.isInfinite(val) && val > 0f) {
+                return val;
+            }
+        }
+        return fallback;
+    }
+
     @PluginMethod
     public void updateMedia(PluginCall call) {
         Context ctx = getContext();
@@ -40,20 +62,21 @@ public class MediaNotificationPlugin extends Plugin {
         intent.putExtra(MediaPlaybackService.EXTRA_ALBUM, call.getString("album", "Symphony No. 9"));
         intent.putExtra(MediaPlaybackService.EXTRA_IS_PLAYING, Boolean.TRUE.equals(call.getBoolean("isPlaying", false)));
         intent.putExtra(MediaPlaybackService.EXTRA_IS_FAVORITE, Boolean.TRUE.equals(call.getBoolean("isFavorite", false)));
-        intent.putExtra(MediaPlaybackService.EXTRA_DURATION_MS, call.getLong("durationMs", 0L));
-        intent.putExtra(MediaPlaybackService.EXTRA_POSITION_MS, call.getLong("positionMs", 0L));
-        Double rate = call.getDouble("playbackRate", 1.0);
-        intent.putExtra(MediaPlaybackService.EXTRA_PLAYBACK_SPEED, rate != null ? rate.floatValue() : 1.0f);
+        intent.putExtra(MediaPlaybackService.EXTRA_DURATION_MS, getLongCompat(call, "durationMs", 0L));
+        intent.putExtra(MediaPlaybackService.EXTRA_POSITION_MS, getLongCompat(call, "positionMs", 0L));
+        intent.putExtra(MediaPlaybackService.EXTRA_PLAYBACK_SPEED, getFloatCompat(call, "playbackRate", 1.0f));
 
         String artwork = call.getString("artworkBase64", "");
-        if (artwork != null && !artwork.isEmpty()) {
-            intent.putExtra(MediaPlaybackService.EXTRA_ARTWORK_BASE64, artwork);
-        }
+        MediaPlaybackService.setPendingArtworkBase64(artwork);
 
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            ctx.startForegroundService(intent);
-        } else {
-            ctx.startService(intent);
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                ctx.startForegroundService(intent);
+            } else {
+                ctx.startService(intent);
+            }
+        } catch (Exception ignored) {
+            // ignore foreground restriction fallback
         }
         call.resolve();
     }
@@ -64,10 +87,24 @@ public class MediaNotificationPlugin extends Plugin {
         Intent intent = new Intent(ctx, MediaPlaybackService.class);
         intent.setAction(MediaPlaybackService.ACTION_UPDATE_POSITION);
         intent.putExtra(MediaPlaybackService.EXTRA_IS_PLAYING, Boolean.TRUE.equals(call.getBoolean("isPlaying", false)));
-        intent.putExtra(MediaPlaybackService.EXTRA_DURATION_MS, call.getLong("durationMs", 0L));
-        intent.putExtra(MediaPlaybackService.EXTRA_POSITION_MS, call.getLong("positionMs", 0L));
-        Double rate = call.getDouble("playbackRate", 1.0);
-        intent.putExtra(MediaPlaybackService.EXTRA_PLAYBACK_SPEED, rate != null ? rate.floatValue() : 1.0f);
+        intent.putExtra(MediaPlaybackService.EXTRA_DURATION_MS, getLongCompat(call, "durationMs", 0L));
+        intent.putExtra(MediaPlaybackService.EXTRA_POSITION_MS, getLongCompat(call, "positionMs", 0L));
+        intent.putExtra(MediaPlaybackService.EXTRA_PLAYBACK_SPEED, getFloatCompat(call, "playbackRate", 1.0f));
+        try {
+            ctx.startService(intent);
+        } catch (Exception ignored) {
+            // ignore if service not started yet
+        }
+        call.resolve();
+    }
+
+    @PluginMethod
+    public void setFloatingOverlay(PluginCall call) {
+        Context ctx = getContext();
+        boolean enabled = Boolean.TRUE.equals(call.getBoolean("enabled", false));
+        Intent intent = new Intent(ctx, MediaPlaybackService.class);
+        intent.setAction(MediaPlaybackService.ACTION_SET_OVERLAY);
+        intent.putExtra(MediaPlaybackService.EXTRA_OVERLAY_ENABLED, enabled);
         try {
             ctx.startService(intent);
         } catch (Exception ignored) {
@@ -78,6 +115,7 @@ public class MediaNotificationPlugin extends Plugin {
 
     @PluginMethod
     public void clearMedia(PluginCall call) {
+        MediaPlaybackService.setPendingArtworkBase64(null);
         Context ctx = getContext();
         Intent intent = new Intent(ctx, MediaPlaybackService.class);
         intent.setAction(MediaPlaybackService.ACTION_STOP);

@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowLeft,
+  Check,
   ChevronDown,
   ChevronRight,
   Clock,
@@ -18,6 +19,7 @@ import {
   HardDrive,
   Image as ImageIcon,
   Layers,
+  ListChecks,
   Lock,
   MoreVertical,
   Music,
@@ -32,7 +34,7 @@ import {
   X,
 } from 'lucide-react';
 import { DeviceFileEntry, FileCategory, PdfDocState, TrackMetadata } from '../types';
-import { formatBytes, resolveEntryFile } from '../lib/fileSystem';
+import { formatBytes, formatDuration, resolveEntryFile } from '../lib/fileSystem';
 import { isEntryInLockedFolder, isFolderOrAncestorLocked } from '../lib/gestureSecurity';
 import { formatExactClockTime } from '../lib/pdfTime';
 import {
@@ -48,11 +50,13 @@ import {
 import { SortControl } from './SortControl';
 import { VideoPlayerModal } from './VideoPlayerModal';
 import { WallpaperPalette } from '../lib/artworkPalette';
+import { useSmartPick } from '../hooks/useSmartPick';
 
 interface FilesWorkspaceProps {
   allEntries: DeviceFileEntry[];
   folders: string[];
   trackMetaMap: Record<string, TrackMetadata>;
+  videoMetaMap?: Record<string, TrackMetadata>;
   pdfStates: Record<string, PdfDocState>;
   hasLiveFolder: boolean;
   linkedFolderName: string | null;
@@ -64,7 +68,9 @@ interface FilesWorkspaceProps {
   onUploadToFolder: (folderPath: string, files: FileList) => Promise<void>;
   onRenameFile: (entry: DeviceFileEntry, newName: string) => Promise<void>;
   onDeleteFile: (entry: DeviceFileEntry) => Promise<void>;
+  onDeleteFiles?: (entries: DeviceFileEntry[]) => Promise<void>;
   onOpenAudio: (entry: DeviceFileEntry) => void;
+  onPlayAudioBatch?: (trackIds: string[]) => void;
   onOpenPdf: (entry: DeviceFileEntry) => void;
   onSetAsWallpaper: (entry: DeviceFileEntry) => Promise<void>;
   onAssignImageToTrack: (imgEntry: DeviceFileEntry) => void;
@@ -84,6 +90,7 @@ export const FilesWorkspace: React.FC<FilesWorkspaceProps> = ({
   allEntries,
   folders,
   trackMetaMap,
+  videoMetaMap = {},
   pdfStates,
   hasLiveFolder,
   linkedFolderName,
@@ -95,7 +102,9 @@ export const FilesWorkspace: React.FC<FilesWorkspaceProps> = ({
   onUploadToFolder,
   onRenameFile,
   onDeleteFile,
+  onDeleteFiles,
   onOpenAudio,
+  onPlayAudioBatch,
   onOpenPdf,
   onSetAsWallpaper,
   onAssignImageToTrack,
@@ -424,6 +433,60 @@ export const FilesWorkspace: React.FC<FilesWorkspaceProps> = ({
     );
   }, [showSystemGroups, activeSystemGroup, visibleFiles, groupBy]);
 
+  const orderedVisibleFileIds = useMemo(() => {
+    if (groupedVisibleFiles) {
+      const ids: string[] = [];
+      for (const group of groupedVisibleFiles) {
+        if (!collapsedGroups[`${groupBy}:${group.key}`]) {
+          for (const f of group.files) ids.push(f.id);
+        }
+      }
+      return ids;
+    }
+    return visibleFiles.map((f) => f.id);
+  }, [groupedVisibleFiles, collapsedGroups, groupBy, visibleFiles]);
+
+  const smartPick = useSmartPick({
+    orderedIds: orderedVisibleFileIds,
+    scopeKey: `${currentPath}:${categoryFilter}:${activeSystemGroup?.key || ''}`,
+  });
+
+  const fileEntryMap = useMemo(() => {
+    const m: Record<string, DeviceFileEntry> = {};
+    for (const e of visibleSafeEntries) m[e.id] = e;
+    return m;
+  }, [visibleSafeEntries]);
+
+  const pickedEntries = useMemo(
+    () =>
+      smartPick.pickedIds
+        .map((id) => fileEntryMap[id])
+        .filter((e): e is DeviceFileEntry => Boolean(e)),
+    [smartPick.pickedIds, fileEntryMap]
+  );
+
+  const pickedAudioIds = useMemo(
+    () => pickedEntries.filter((e) => e.category === 'audio').map((e) => e.id),
+    [pickedEntries]
+  );
+
+  const allVisibleFilesPicked =
+    orderedVisibleFileIds.length > 0 &&
+    orderedVisibleFileIds.every((id) => smartPick.pickedSet.has(id));
+
+  const handleDeletePickedFiles = async () => {
+    const targets = pickedEntries;
+    if (targets.length === 0) return;
+    smartPick.exitPickMode();
+    if (onDeleteFiles) {
+      await onDeleteFiles(targets);
+    } else {
+      for (const target of targets) {
+        await onDeleteFile(target);
+      }
+    }
+  };
+
   const pathSegments = currentPath ? currentPath.split('/') : [];
 
   const counts = useMemo(() => {
@@ -439,6 +502,11 @@ export const FilesWorkspace: React.FC<FilesWorkspaceProps> = ({
   }, [visibleSafeEntries, recentEntries.length]);
 
   const handleOpenEntry = (entry: DeviceFileEntry) => {
+    if (smartPick.suppressNextClickRef.current) return;
+    if (smartPick.pickMode) {
+      smartPick.togglePicked(entry.id);
+      return;
+    }
     if (entry.category === 'audio') onOpenAudio(entry);
     else if (entry.category === 'pdf') onOpenPdf(entry);
     else setPreviewEntry(entry);
@@ -510,6 +578,21 @@ export const FilesWorkspace: React.FC<FilesWorkspaceProps> = ({
           </div>
 
           <div className="flex items-center gap-1.5">
+            <button
+              type="button"
+              onClick={smartPick.togglePickMode}
+              aria-pressed={smartPick.pickMode}
+              aria-label="Smart Pick multi-select"
+              title="Smart Pick (hold & drag finger to pick many)"
+              className={`flex min-h-[40px] items-center gap-1.5 rounded-xl border px-2.5 text-xs font-semibold transition-colors whitespace-nowrap ${
+                smartPick.pickMode
+                  ? 'border-amber-300 bg-amber-300 text-zinc-950'
+                  : 'border-zinc-800 bg-zinc-900 text-zinc-100 hover:bg-zinc-800'
+              }`}
+            >
+              <ListChecks className="h-4 w-4" />
+              <span>{smartPick.pickMode && pickedEntries.length > 0 ? pickedEntries.length : 'Pick'}</span>
+            </button>
             {gestureLockEnabled && lockSensitiveFolders && isSecurityUnlocked && (
               <button
                 type="button"
@@ -797,8 +880,12 @@ export const FilesWorkspace: React.FC<FilesWorkspaceProps> = ({
       <div
         className="steady-scroll flex-1 overflow-y-auto pb-28"
         onTouchStart={(e) => {
+          if (smartPick.isDraggingPickRef.current) {
+            swipeNavRef.current.active = false;
+            return;
+          }
           const target = e.target as HTMLElement | null;
-          if (target?.closest('[data-horizontal-shelf="true"]')) {
+          if (target?.closest('[data-horizontal-shelf="true"], [data-pick-rail="true"]')) {
             swipeNavRef.current.active = false;
             return;
           }
@@ -815,6 +902,7 @@ export const FilesWorkspace: React.FC<FilesWorkspaceProps> = ({
         onTouchEnd={(e) => {
           const s = swipeNavRef.current;
           swipeNavRef.current.active = false;
+          if (smartPick.isDraggingPickRef.current) return;
           if (!s.active || e.changedTouches.length === 0 || !canGoBack) return;
           const dx = e.changedTouches[0].clientX - s.x;
           const dy = Math.abs(e.changedTouches[0].clientY - s.y);
@@ -1164,25 +1252,84 @@ export const FilesWorkspace: React.FC<FilesWorkspaceProps> = ({
                           const recentTs = recentOpenedAtMap[entry.id];
                           const trackMeta =
                             entry.category === 'audio' ? trackMetaMap[entry.id] : undefined;
+                          const videoMeta =
+                            entry.category === 'video' ? videoMetaMap[entry.id] : undefined;
                           const pdfState =
                             entry.category === 'pdf' ? pdfStates[entry.id] : undefined;
                           const fileYear = resolveGenericFileYear(entry, trackMeta, pdfState).year;
                           const addedAtMs = resolveEntryAddedAt(entry, trackMeta, pdfState);
+                          const isPicked = smartPick.pickedSet.has(entry.id);
+                          const vShortSide =
+                            videoMeta?.videoWidth && videoMeta?.videoHeight
+                              ? Math.min(videoMeta.videoWidth, videoMeta.videoHeight)
+                              : videoMeta?.videoHeight || videoMeta?.videoWidth || 0;
+                          const vDur =
+                            videoMeta?.duration && videoMeta.duration > 0
+                              ? formatDuration(videoMeta.duration)
+                              : '';
                           return (
                             <div
                               key={entry.id}
-                              className="lightweight-row flex min-h-[64px] items-center gap-3 px-4 py-2 hover:bg-zinc-900/60"
+                              data-pick-id={entry.id}
+                              onTouchStart={(e) => smartPick.handleRowTouchStart(entry.id, e)}
+                              onTouchEnd={smartPick.handleRowTouchEnd}
+                              onTouchCancel={smartPick.handleRowTouchEnd}
+                              className={`lightweight-row flex min-h-[64px] items-center gap-2.5 px-3 py-2 transition-colors ${
+                                smartPick.pickMode ? 'select-none' : ''
+                              } ${isPicked ? 'bg-amber-400/15' : 'hover:bg-zinc-900/60'}`}
                             >
+                              {smartPick.pickMode && (
+                                <div
+                                  data-pick-rail="true"
+                                  role="checkbox"
+                                  aria-checked={isPicked}
+                                  aria-label={`Select ${entry.name}`}
+                                  onTouchStart={(e) => smartPick.handleRailTouchStart(entry.id, e)}
+                                  onMouseDown={(e) => smartPick.handleRailMouseDown(entry.id, e)}
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    smartPick.togglePicked(entry.id);
+                                  }}
+                                  style={{ touchAction: 'none' }}
+                                  className="flex h-11 w-11 shrink-0 cursor-pointer items-center justify-center rounded-xl"
+                                >
+                                  <span
+                                    className={`flex h-6 w-6 items-center justify-center rounded-lg border transition-colors ${
+                                      isPicked
+                                        ? 'border-amber-300 bg-amber-300 text-zinc-950'
+                                        : 'border-zinc-600 bg-zinc-900/80'
+                                    }`}
+                                  >
+                                    {isPicked && <Check className="h-4 w-4 stroke-[3]" />}
+                                  </span>
+                                </div>
+                              )}
+
                               <button
                                 type="button"
                                 onClick={() => handleOpenEntry(entry)}
-                                className="flex min-w-0 flex-1 items-center gap-3.5 text-left focus:outline-none"
+                                className={`flex min-w-0 flex-1 items-center gap-3.5 text-left focus:outline-none ${
+                                  smartPick.pickMode ? '' : 'pl-1'
+                                }`}
                               >
-                                <div className="flex h-10 w-10 shrink-0 items-center justify-center overflow-hidden rounded-xl border border-zinc-800 bg-zinc-950">
+                                <div
+                                  className={`flex shrink-0 items-center justify-center overflow-hidden rounded-xl border border-zinc-800 bg-zinc-950 ${
+                                    videoMeta?.coverUrl ? 'h-11 w-[76px]' : 'h-10 w-10'
+                                  }`}
+                                >
                                   {trackMeta?.coverUrl ? (
                                     <img
                                       src={trackMeta.coverUrl}
                                       alt={entry.name}
+                                      referrerPolicy="no-referrer"
+                                      className="h-full w-full object-cover"
+                                    />
+                                  ) : videoMeta?.coverUrl ? (
+                                    <img
+                                      src={videoMeta.coverUrl}
+                                      alt={entry.name}
+                                      loading="lazy"
+                                      decoding="async"
                                       referrerPolicy="no-referrer"
                                       className="h-full w-full object-cover"
                                     />
@@ -1198,11 +1345,17 @@ export const FilesWorkspace: React.FC<FilesWorkspaceProps> = ({
                                   )}
                                 </div>
                                 <div className="min-w-0 flex-1">
-                                  <p className="truncate text-sm font-medium text-zinc-100">
+                                  <p
+                                    className={`truncate text-sm font-medium ${
+                                      isPicked ? 'text-amber-200' : 'text-zinc-100'
+                                    }`}
+                                  >
                                     {entry.name}
                                   </p>
                                   <p className="truncate font-mono text-xs text-zinc-500">
-                                    {entry.extension.toUpperCase() || 'FILE'} · {formatBytes(entry.size)}
+                                    {entry.category === 'video' && (vShortSide > 0 || vDur)
+                                      ? `${vShortSide > 0 ? `${vShortSide}P` : ''}${vShortSide > 0 && vDur ? ' | ' : ''}${vDur}`
+                                      : `${entry.extension.toUpperCase() || 'FILE'} · ${formatBytes(entry.size)}`}
                                     {sortState.field === 'year' && fileYear > 0
                                       ? ` · ${fileYear}`
                                       : sortState.field === 'dateAdded' && addedAtMs > 0
@@ -1220,14 +1373,17 @@ export const FilesWorkspace: React.FC<FilesWorkspaceProps> = ({
                                 </div>
                               </button>
 
-                              <button
-                                type="button"
-                                onClick={() => setSelectedEntry(entry)}
-                                aria-label={`File options for ${entry.name}`}
-                                className="flex min-h-[44px] min-w-[44px] shrink-0 items-center justify-center rounded-full text-zinc-400 hover:bg-zinc-800 hover:text-white"
-                              >
-                                <MoreVertical className="h-5 w-5" />
-                              </button>
+                              {!smartPick.pickMode && (
+                                <button
+                                  type="button"
+                                  data-no-longpress="true"
+                                  onClick={() => setSelectedEntry(entry)}
+                                  aria-label={`File options for ${entry.name}`}
+                                  className="flex min-h-[44px] min-w-[44px] shrink-0 items-center justify-center rounded-full text-zinc-400 hover:bg-zinc-800 hover:text-white"
+                                >
+                                  <MoreVertical className="h-5 w-5" />
+                                </button>
+                              )}
                             </div>
                           );
                         })}
@@ -1238,24 +1394,82 @@ export const FilesWorkspace: React.FC<FilesWorkspaceProps> = ({
                 visibleFiles.map((entry) => {
                   const recentTs = recentOpenedAtMap[entry.id];
                   const trackMeta = entry.category === 'audio' ? trackMetaMap[entry.id] : undefined;
+                  const videoMeta = entry.category === 'video' ? videoMetaMap[entry.id] : undefined;
                   const pdfState = entry.category === 'pdf' ? pdfStates[entry.id] : undefined;
                   const fileYear = resolveGenericFileYear(entry, trackMeta, pdfState).year;
                   const addedAtMs = resolveEntryAddedAt(entry, trackMeta, pdfState);
+                  const isPicked = smartPick.pickedSet.has(entry.id);
+                  const vShortSide =
+                    videoMeta?.videoWidth && videoMeta?.videoHeight
+                      ? Math.min(videoMeta.videoWidth, videoMeta.videoHeight)
+                      : videoMeta?.videoHeight || videoMeta?.videoWidth || 0;
+                  const vDur =
+                    videoMeta?.duration && videoMeta.duration > 0
+                      ? formatDuration(videoMeta.duration)
+                      : '';
                   return (
                     <div
                       key={entry.id}
-                      className="lightweight-row flex min-h-[64px] items-center gap-3 px-4 py-2 hover:bg-zinc-900/60"
+                      data-pick-id={entry.id}
+                      onTouchStart={(e) => smartPick.handleRowTouchStart(entry.id, e)}
+                      onTouchEnd={smartPick.handleRowTouchEnd}
+                      onTouchCancel={smartPick.handleRowTouchEnd}
+                      className={`lightweight-row flex min-h-[64px] items-center gap-2.5 px-3 py-2 transition-colors ${
+                        smartPick.pickMode ? 'select-none' : ''
+                      } ${isPicked ? 'bg-amber-400/15' : 'hover:bg-zinc-900/60'}`}
                     >
+                      {smartPick.pickMode && (
+                        <div
+                          data-pick-rail="true"
+                          role="checkbox"
+                          aria-checked={isPicked}
+                          aria-label={`Select ${entry.name}`}
+                          onTouchStart={(e) => smartPick.handleRailTouchStart(entry.id, e)}
+                          onMouseDown={(e) => smartPick.handleRailMouseDown(entry.id, e)}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            smartPick.togglePicked(entry.id);
+                          }}
+                          style={{ touchAction: 'none' }}
+                          className="flex h-11 w-11 shrink-0 cursor-pointer items-center justify-center rounded-xl"
+                        >
+                          <span
+                            className={`flex h-6 w-6 items-center justify-center rounded-lg border transition-colors ${
+                              isPicked
+                                ? 'border-amber-300 bg-amber-300 text-zinc-950'
+                                : 'border-zinc-600 bg-zinc-900/80'
+                            }`}
+                          >
+                            {isPicked && <Check className="h-4 w-4 stroke-[3]" />}
+                          </span>
+                        </div>
+                      )}
+
                       <button
                         type="button"
                         onClick={() => handleOpenEntry(entry)}
-                        className="flex min-w-0 flex-1 items-center gap-3.5 text-left focus:outline-none"
+                        className={`flex min-w-0 flex-1 items-center gap-3.5 text-left focus:outline-none ${
+                          smartPick.pickMode ? '' : 'pl-1'
+                        }`}
                       >
-                        <div className="flex h-10 w-10 shrink-0 items-center justify-center overflow-hidden rounded-xl border border-zinc-800 bg-zinc-950">
+                        <div
+                          className={`flex shrink-0 items-center justify-center overflow-hidden rounded-xl border border-zinc-800 bg-zinc-950 ${
+                            videoMeta?.coverUrl ? 'h-11 w-[76px]' : 'h-10 w-10'
+                          }`}
+                        >
                           {trackMeta?.coverUrl ? (
                             <img
                               src={trackMeta.coverUrl}
                               alt={entry.name}
+                              referrerPolicy="no-referrer"
+                              className="h-full w-full object-cover"
+                            />
+                          ) : videoMeta?.coverUrl ? (
+                            <img
+                              src={videoMeta.coverUrl}
+                              alt={entry.name}
+                              loading="lazy"
+                              decoding="async"
                               referrerPolicy="no-referrer"
                               className="h-full w-full object-cover"
                             />
@@ -1271,9 +1485,17 @@ export const FilesWorkspace: React.FC<FilesWorkspaceProps> = ({
                           )}
                         </div>
                         <div className="min-w-0 flex-1">
-                          <p className="truncate text-sm font-medium text-zinc-100">{entry.name}</p>
+                          <p
+                            className={`truncate text-sm font-medium ${
+                              isPicked ? 'text-amber-200' : 'text-zinc-100'
+                            }`}
+                          >
+                            {entry.name}
+                          </p>
                           <p className="truncate font-mono text-xs text-zinc-500">
-                            {entry.extension.toUpperCase() || 'FILE'} · {formatBytes(entry.size)}
+                            {entry.category === 'video' && (vShortSide > 0 || vDur)
+                              ? `${vShortSide > 0 ? `${vShortSide}P` : ''}${vShortSide > 0 && vDur ? ' | ' : ''}${vDur}`
+                              : `${entry.extension.toUpperCase() || 'FILE'} · ${formatBytes(entry.size)}`}
                             {sortState.field === 'year' && fileYear > 0
                               ? ` · ${fileYear}`
                               : sortState.field === 'dateAdded' && addedAtMs > 0
@@ -1291,14 +1513,17 @@ export const FilesWorkspace: React.FC<FilesWorkspaceProps> = ({
                         </div>
                       </button>
 
-                      <button
-                        type="button"
-                        onClick={() => setSelectedEntry(entry)}
-                        aria-label={`File options for ${entry.name}`}
-                        className="flex min-h-[44px] min-w-[44px] shrink-0 items-center justify-center rounded-full text-zinc-400 hover:bg-zinc-800 hover:text-white"
-                      >
-                        <MoreVertical className="h-5 w-5" />
-                      </button>
+                      {!smartPick.pickMode && (
+                        <button
+                          type="button"
+                          data-no-longpress="true"
+                          onClick={() => setSelectedEntry(entry)}
+                          aria-label={`File options for ${entry.name}`}
+                          className="flex min-h-[44px] min-w-[44px] shrink-0 items-center justify-center rounded-full text-zinc-400 hover:bg-zinc-800 hover:text-white"
+                        >
+                          <MoreVertical className="h-5 w-5" />
+                        </button>
+                      )}
                     </div>
                   );
                 })
@@ -1317,6 +1542,64 @@ export const FilesWorkspace: React.FC<FilesWorkspaceProps> = ({
           </div>
         )}
       </div>
+
+      {/* Smart Pick Batch Action Bar */}
+      {smartPick.pickMode && (
+        <div className="pointer-events-none fixed inset-x-0 bottom-16 z-30 px-3 lg:bottom-4 lg:left-64">
+          <div className="pointer-events-auto mx-auto flex max-w-4xl items-center justify-between gap-2 rounded-2xl border border-amber-400/40 bg-zinc-950/95 px-2.5 py-1.5 shadow-2xl backdrop-blur-md">
+            <div className="flex min-w-0 items-center gap-1.5">
+              <span className="flex h-8 min-w-[32px] items-center justify-center rounded-xl bg-amber-300 px-2 font-mono text-xs font-bold text-zinc-950 tabular-nums whitespace-nowrap">
+                {pickedEntries.length}
+              </span>
+              <button
+                type="button"
+                onClick={() =>
+                  allVisibleFilesPicked ? smartPick.deselectAll() : smartPick.selectAllVisible()
+                }
+                disabled={orderedVisibleFileIds.length === 0}
+                className="min-h-[38px] rounded-xl px-2.5 text-xs font-medium text-zinc-200 hover:bg-zinc-800 disabled:opacity-40 whitespace-nowrap"
+              >
+                {allVisibleFilesPicked ? 'None' : 'All'}
+              </button>
+            </div>
+
+            <div className="flex items-center gap-1.5">
+              {pickedAudioIds.length > 0 && onPlayAudioBatch && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    onPlayAudioBatch(pickedAudioIds);
+                    smartPick.exitPickMode();
+                  }}
+                  className="flex min-h-[38px] items-center gap-1.5 rounded-xl bg-amber-300/20 px-3 text-xs font-semibold text-amber-200 hover:bg-amber-300/30 whitespace-nowrap"
+                >
+                  <Play className="h-3.5 w-3.5" />
+                  <span>Play Audio ({pickedAudioIds.length})</span>
+                </button>
+              )}
+
+              <button
+                type="button"
+                disabled={pickedEntries.length === 0}
+                onClick={() => void handleDeletePickedFiles()}
+                className="flex min-h-[38px] items-center gap-1.5 rounded-xl px-3 text-xs font-medium text-red-400 hover:bg-red-950/50 disabled:opacity-35 whitespace-nowrap"
+              >
+                <Trash2 className="h-3.5 w-3.5" />
+                <span>Delete</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={smartPick.exitPickMode}
+                aria-label="Exit smart pick"
+                className="flex h-9 w-9 items-center justify-center rounded-xl text-zinc-400 hover:bg-zinc-800 hover:text-white"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* File Overflow Actions Sheet */}
       {selectedEntry && (

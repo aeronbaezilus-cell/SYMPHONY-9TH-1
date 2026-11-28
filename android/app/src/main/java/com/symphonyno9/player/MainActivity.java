@@ -40,7 +40,6 @@ public class MainActivity extends BridgeActivity {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             addIfMissing(needed, Manifest.permission.POST_NOTIFICATIONS);
             addIfMissing(needed, Manifest.permission.READ_MEDIA_AUDIO);
-            addIfMissing(needed, Manifest.permission.READ_MEDIA_VIDEO);
             addIfMissing(needed, Manifest.permission.READ_MEDIA_IMAGES);
         } else {
             addIfMissing(needed, Manifest.permission.READ_EXTERNAL_STORAGE);

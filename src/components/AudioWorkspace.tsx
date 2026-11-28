@@ -25,6 +25,7 @@ import {
   Heart,
   History,
   Link2,
+  ListChecks,
   ListMusic,
   Lock,
   Maximize2,
@@ -95,6 +96,7 @@ import { SteadyScrubber } from './SteadyScrubber';
 import { PdfLinksPanel } from './PdfLinksPanel';
 import { PWAInstallButton } from './PWAInstallButton';
 import { VideoPlayerModal } from './VideoPlayerModal';
+import { useSmartPick } from '../hooks/useSmartPick';
 
 const PAGER_TABS: AudioSubTab[] = [
   'videos',
@@ -130,18 +132,26 @@ interface SongRowProps {
   listIds: string[];
   isActive: boolean;
   isRowPlaying: boolean;
+  pickMode: boolean;
+  isPicked: boolean;
   accentLight: string;
   accentGradientFrom: string;
   accentGradientTo: string;
   accentBorder: string;
   accentSoftBg: string;
   accentRowBg: string;
+  accentContrastText: string;
   wallpaperActive: boolean;
   ignoreTrackArt: boolean;
   showPlayedAt: boolean;
   secondaryCue: string;
   onRowTap: (entryId: string, isActive: boolean, listIds: string[]) => void;
   onOpenOptions: (entry: DeviceFileEntry) => void;
+  onTogglePick: (id: string) => void;
+  onRailTouchStart: (id: string, e: React.TouchEvent<HTMLElement>) => void;
+  onRailMouseDown: (id: string, e: React.MouseEvent<HTMLElement>) => void;
+  onRowTouchStart: (id: string, e: React.TouchEvent<HTMLElement>) => void;
+  onRowTouchEnd: () => void;
 }
 
 const SongRow = React.memo<SongRowProps>(
@@ -151,36 +161,93 @@ const SongRow = React.memo<SongRowProps>(
     listIds,
     isActive,
     isRowPlaying,
+    pickMode,
+    isPicked,
     accentLight,
     accentGradientFrom,
     accentGradientTo,
     accentBorder,
     accentSoftBg,
     accentRowBg,
+    accentContrastText,
     wallpaperActive,
     ignoreTrackArt,
     showPlayedAt,
     secondaryCue,
     onRowTap,
     onOpenOptions,
+    onTogglePick,
+    onRailTouchStart,
+    onRailMouseDown,
+    onRowTouchStart,
+    onRowTouchEnd,
   }) => {
     const playedAgo = showPlayedAt && meta.lastPlayedAt > 0 ? formatPlayedAgo(meta.lastPlayedAt) : '';
 
     return (
       <div
-        className={`lightweight-row flex min-h-[64px] items-center gap-3 px-4 py-2 transition-colors ${
-          isActive
+        data-pick-id={entry.id}
+        onTouchStart={(e) => onRowTouchStart(entry.id, e)}
+        onTouchEnd={onRowTouchEnd}
+        onTouchCancel={onRowTouchEnd}
+        className={`lightweight-row flex min-h-[64px] items-center gap-2.5 px-3 py-2 transition-colors ${
+          pickMode ? 'select-none' : ''
+        } ${
+          isPicked || isActive
             ? ''
             : wallpaperActive
               ? 'hover:bg-white/10'
               : 'hover:bg-zinc-900/60'
         }`}
-        style={isActive ? { backgroundColor: accentRowBg } : undefined}
+        style={
+          isPicked
+            ? { backgroundColor: accentSoftBg }
+            : isActive
+              ? { backgroundColor: accentRowBg }
+              : undefined
+        }
       >
+        {pickMode && (
+          <div
+            data-pick-rail="true"
+            role="checkbox"
+            aria-checked={isPicked}
+            aria-label={`Select ${meta.title}`}
+            onTouchStart={(e) => onRailTouchStart(entry.id, e)}
+            onMouseDown={(e) => onRailMouseDown(entry.id, e)}
+            onClick={(e) => {
+              e.stopPropagation();
+              onTogglePick(entry.id);
+            }}
+            style={{ touchAction: 'none' }}
+            className="flex h-11 w-11 shrink-0 cursor-pointer items-center justify-center rounded-xl"
+          >
+            <span
+              className="flex h-6 w-6 items-center justify-center rounded-lg border transition-colors"
+              style={
+                isPicked
+                  ? {
+                      backgroundColor: accentLight,
+                      borderColor: accentLight,
+                      color: accentContrastText,
+                    }
+                  : {
+                      borderColor: 'rgba(255,255,255,0.28)',
+                      backgroundColor: 'rgba(0,0,0,0.35)',
+                    }
+              }
+            >
+              {isPicked && <Check className="h-4 w-4 stroke-[3]" />}
+            </span>
+          </div>
+        )}
+
         <button
           type="button"
           onClick={() => onRowTap(entry.id, isActive, listIds)}
-          className="flex min-w-0 flex-1 items-center gap-3.5 text-left focus:outline-none"
+          className={`flex min-w-0 flex-1 items-center gap-3.5 text-left focus:outline-none ${
+            pickMode ? '' : 'pl-1'
+          }`}
         >
           <div className="relative flex h-12 w-12 shrink-0 items-center justify-center overflow-hidden rounded-xl border border-white/10 bg-zinc-900/80 shadow-sm">
             {!ignoreTrackArt && meta.coverUrl ? (
@@ -228,8 +295,8 @@ const SongRow = React.memo<SongRowProps>(
           <div className="min-w-0 flex-1">
             <div className="flex items-center gap-1.5">
               <p
-                className={`truncate text-[15px] font-medium ${isActive ? '' : 'text-white'}`}
-                style={isActive ? { color: accentLight } : undefined}
+                className={`truncate text-[15px] font-medium ${isActive || isPicked ? '' : 'text-white'}`}
+                style={isActive || isPicked ? { color: accentLight } : undefined}
               >
                 {meta.title}
               </p>
@@ -289,14 +356,17 @@ const SongRow = React.memo<SongRowProps>(
           )}
         </div>
 
-        <button
-          type="button"
-          onClick={() => onOpenOptions(entry)}
-          aria-label={`Options for ${meta.title}`}
-          className="flex min-h-[44px] min-w-[44px] shrink-0 items-center justify-center rounded-full text-zinc-300 hover:bg-white/10 hover:text-white"
-        >
-          <MoreHorizontal className="h-5 w-5" />
-        </button>
+        {!pickMode && (
+          <button
+            type="button"
+            data-no-longpress="true"
+            onClick={() => onOpenOptions(entry)}
+            aria-label={`Options for ${meta.title}`}
+            className="flex min-h-[44px] min-w-[44px] shrink-0 items-center justify-center rounded-full text-zinc-300 hover:bg-white/10 hover:text-white"
+          >
+            <MoreHorizontal className="h-5 w-5" />
+          </button>
+        )}
       </div>
     );
   }
@@ -307,6 +377,7 @@ SongRow.displayName = 'SongRow';
 interface AudioWorkspaceProps {
   audioEntries: DeviceFileEntry[];
   videoEntries: DeviceFileEntry[];
+  videoMetaMap?: Record<string, TrackMetadata>;
   subtitleEntries?: DeviceFileEntry[];
   pdfEntries: DeviceFileEntry[];
   savedLinks: SavedLinkItem[];
@@ -353,12 +424,15 @@ interface AudioWorkspaceProps {
   onChangeVolume: (vol: number) => void;
   onToggleFavorite: (trackId: string) => void;
   onAddToQueue: (trackId: string, playNext?: boolean) => void;
+  onAddTracksToQueue?: (trackIds: string[]) => void;
   onRemoveFromQueue: (index: number) => void;
   onMoveQueueItem: (fromIndex: number, toIndex: number) => void;
   onClearQueue: () => void;
   onOpenArtworkEditor: (entry: DeviceFileEntry) => void;
   onCreatePlaylist: (name: string) => void;
+  onCreatePlaylistWithTracks?: (name: string, trackIds: string[]) => void;
   onAddTrackToPlaylist: (playlistId: string, trackId: string) => void;
+  onAddTracksToPlaylist?: (playlistId: string, trackIds: string[]) => void;
   onRemoveTrackFromPlaylist: (playlistId: string, trackId: string) => void;
   onDeletePlaylist: (playlistId: string) => void;
   onSaveSmartPlaylists: (
@@ -370,6 +444,7 @@ interface AudioWorkspaceProps {
   onCancelSleepTimer: () => void;
   onClearRecentlyPlayed: () => void;
   onDeleteFile: (entry: DeviceFileEntry) => Promise<void>;
+  onDeleteFiles?: (entries: DeviceFileEntry[]) => Promise<void>;
   onRescanOriginalMetadata: () => void;
   gestureLockEnabled: boolean;
   onOpenGestureSecurity: () => void;
@@ -379,6 +454,7 @@ interface AudioWorkspaceProps {
 export const AudioWorkspace: React.FC<AudioWorkspaceProps> = ({
   audioEntries,
   videoEntries,
+  videoMetaMap = {},
   subtitleEntries = [],
   pdfEntries,
   savedLinks,
@@ -421,12 +497,15 @@ export const AudioWorkspace: React.FC<AudioWorkspaceProps> = ({
   onChangeVolume,
   onToggleFavorite,
   onAddToQueue,
+  onAddTracksToQueue,
   onRemoveFromQueue,
   onMoveQueueItem,
   onClearQueue,
   onOpenArtworkEditor,
   onCreatePlaylist,
+  onCreatePlaylistWithTracks,
   onAddTrackToPlaylist,
+  onAddTracksToPlaylist,
   onRemoveTrackFromPlaylist,
   onDeletePlaylist,
   onSaveSmartPlaylists,
@@ -436,6 +515,7 @@ export const AudioWorkspace: React.FC<AudioWorkspaceProps> = ({
   onCancelSleepTimer,
   onClearRecentlyPlayed,
   onDeleteFile,
+  onDeleteFiles,
   onRescanOriginalMetadata,
   gestureLockEnabled,
   onOpenGestureSecurity,
@@ -469,12 +549,14 @@ export const AudioWorkspace: React.FC<AudioWorkspaceProps> = ({
   const [actionTrack, setActionTrack] = useState<DeviceFileEntry | null>(null);
   const [showNewPlaylistModal, setShowNewPlaylistModal] = useState(false);
   const [newPlaylistName, setNewPlaylistName] = useState('');
-  const [playlistPickerTrackId, setPlaylistPickerTrackId] = useState<string | null>(null);
+  const [playlistPickerTrackIds, setPlaylistPickerTrackIds] = useState<string[] | null>(null);
+  const [quickPlaylistName, setQuickPlaylistName] = useState('');
 
   // Expandable Now-Playing bottom sheet, full-bleed mode toggle & dynamic artwork palette
   const [playerSheetOpen, setPlayerSheetOpen] = useState(false);
-  const [fullBleedArt, setFullBleedArt] = useState(false);
+  const [fullBleedArt, setFullBleedArt] = useState(true);
   const [showArtControls, setShowArtControls] = useState(true);
+  const artControlsTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [palette, setPalette] = useState<ArtworkPalette>(DEFAULT_ARTWORK_PALETTE);
   const [ignoreTrackArt, setIgnoreTrackArt] = useState<boolean>(() => {
     try {
@@ -567,6 +649,49 @@ export const AudioWorkspace: React.FC<AudioWorkspaceProps> = ({
       return next;
     });
   };
+
+  const hasOpenSheetOverlayModal = Boolean(
+    actionTrack ||
+      showPlayerSettings ||
+      showNowPlayingQueue ||
+      showSleepTimerModal ||
+      showLinksSheet ||
+      playlistPickerTrackIds
+  );
+
+  const clearArtControlsTimer = useCallback(() => {
+    if (artControlsTimerRef.current) {
+      clearTimeout(artControlsTimerRef.current);
+      artControlsTimerRef.current = null;
+    }
+  }, []);
+
+  const bumpArtControlsTimer = useCallback(() => {
+    clearArtControlsTimer();
+    setShowArtControls(true);
+    if (!playerSheetOpen || !fullBleedArt || hasOpenSheetOverlayModal) return;
+    artControlsTimerRef.current = setTimeout(() => {
+      setShowArtControls(false);
+    }, 3000);
+  }, [clearArtControlsTimer, playerSheetOpen, fullBleedArt, hasOpenSheetOverlayModal]);
+
+  useEffect(() => {
+    if (playerSheetOpen) {
+      setShowArtControls(true);
+    } else {
+      clearArtControlsTimer();
+    }
+  }, [playerSheetOpen, clearArtControlsTimer]);
+
+  useEffect(() => {
+    clearArtControlsTimer();
+    if (playerSheetOpen && fullBleedArt && showArtControls && !hasOpenSheetOverlayModal) {
+      artControlsTimerRef.current = setTimeout(() => {
+        setShowArtControls(false);
+      }, 3000);
+    }
+    return clearArtControlsTimer;
+  }, [playerSheetOpen, fullBleedArt, showArtControls, hasOpenSheetOverlayModal, clearArtControlsTimer]);
 
   const entryMap = useMemo(() => {
     const m: Record<string, DeviceFileEntry> = {};
@@ -943,6 +1068,83 @@ export const AudioWorkspace: React.FC<AudioWorkspaceProps> = ({
     playlists,
   ]);
 
+  const sortedVideoIds = useMemo(
+    () => sortedVideoEntries.map((v) => v.id),
+    [sortedVideoEntries]
+  );
+  const isVideoScope = subTab === 'videos' && !isInsideSubList;
+  const activePickScopeIds = useMemo(() => {
+    if (isVideoScope) return sortedVideoIds;
+    if (subTab === 'audiobooks' && !isInsideSubList) return audiobookQueueIds;
+    if (subTab === 'recent' && !isInsideSubList) return recentlyPlayedIds;
+    return visibleSongIds;
+  }, [
+    isVideoScope,
+    sortedVideoIds,
+    subTab,
+    isInsideSubList,
+    audiobookQueueIds,
+    recentlyPlayedIds,
+    visibleSongIds,
+  ]);
+
+  const smartPick = useSmartPick({
+    orderedIds: activePickScopeIds,
+    scopeKey: `${subTab}:${isInsideSubList ? currentSubListTitle : 'root'}`,
+  });
+
+  // Keep video picks and audio picks cleanly separated when switching into/out of Videos
+  const prevVideoScopeRef = useRef(isVideoScope);
+  useEffect(() => {
+    if (prevVideoScopeRef.current !== isVideoScope) {
+      prevVideoScopeRef.current = isVideoScope;
+      smartPick.setPickedIds([]);
+    }
+  }, [isVideoScope, smartPick.setPickedIds]);
+
+  const videoEntryMap = useMemo(() => {
+    const m: Record<string, DeviceFileEntry> = {};
+    for (const v of videoEntries) m[v.id] = v;
+    return m;
+  }, [videoEntries]);
+
+  const pickedAudioEntries = useMemo(
+    () =>
+      smartPick.pickedIds
+        .map((id) => entryMap[id])
+        .filter((e): e is DeviceFileEntry => Boolean(e)),
+    [smartPick.pickedIds, entryMap]
+  );
+
+  const pickedVideoEntries = useMemo(
+    () =>
+      smartPick.pickedIds
+        .map((id) => videoEntryMap[id])
+        .filter((e): e is DeviceFileEntry => Boolean(e)),
+    [smartPick.pickedIds, videoEntryMap]
+  );
+
+  const activePickedCount = isVideoScope
+    ? pickedVideoEntries.length
+    : pickedAudioEntries.length;
+
+  const allVisiblePicked =
+    activePickScopeIds.length > 0 &&
+    activePickScopeIds.every((id) => smartPick.pickedSet.has(id));
+
+  const handleDeletePickedBatch = async () => {
+    const targets = isVideoScope ? pickedVideoEntries : pickedAudioEntries;
+    if (targets.length === 0) return;
+    smartPick.exitPickMode();
+    if (onDeleteFiles) {
+      await onDeleteFiles(targets);
+    } else {
+      for (const target of targets) {
+        await onDeleteFile(target);
+      }
+    }
+  };
+
   const handleBackFromSubList = () => {
     setActiveFilter(null);
     setSelectedSmartGroup(null);
@@ -1095,11 +1297,14 @@ export const AudioWorkspace: React.FC<AudioWorkspaceProps> = ({
   const isInteractiveTarget = (target: EventTarget | null) => {
     if (!(target instanceof HTMLElement)) return false;
     return Boolean(
-      target.closest('[data-horizontal-shelf="true"], .steady-drag, input, textarea, select')
+      target.closest(
+        '[data-horizontal-shelf="true"], [data-pick-rail="true"], .steady-drag, input, textarea, select'
+      )
     );
   };
 
   const handlePagerTouchStart = (e: React.TouchEvent<HTMLDivElement>) => {
+    if (smartPick.isDraggingPickRef.current) return;
     if (isInsideSubList || subTab === 'search' || playerSheetOpen) return;
     if (e.touches.length !== 1 || isInteractiveTarget(e.target)) return;
     const touch = e.touches[0];
@@ -1119,6 +1324,10 @@ export const AudioWorkspace: React.FC<AudioWorkspaceProps> = ({
 
   const handlePagerTouchMove = (e: React.TouchEvent<HTMLDivElement>) => {
     const state = pagerTouchRef.current;
+    if (smartPick.isDraggingPickRef.current) {
+      state.active = false;
+      return;
+    }
     if (!state.active || e.touches.length !== 1) return;
     const touch = e.touches[0];
     const dx = touch.clientX - state.startX;
@@ -1198,6 +1407,7 @@ export const AudioWorkspace: React.FC<AudioWorkspaceProps> = ({
   };
 
   const handleSubListTouchStart = (e: React.TouchEvent<HTMLDivElement>) => {
+    if (smartPick.isDraggingPickRef.current) return;
     if (e.touches.length !== 1 || isInteractiveTarget(e.target)) return;
     const t = e.touches[0];
     subListTouchRef.current = { startX: t.clientX, startY: t.clientY, active: true };
@@ -1205,6 +1415,10 @@ export const AudioWorkspace: React.FC<AudioWorkspaceProps> = ({
 
   const handleSubListTouchEnd = (e: React.TouchEvent<HTMLDivElement>) => {
     const s = subListTouchRef.current;
+    if (smartPick.isDraggingPickRef.current) {
+      s.active = false;
+      return;
+    }
     if (!s.active || e.changedTouches.length === 0) return;
     s.active = false;
     const t = e.changedTouches[0];
@@ -1372,6 +1586,11 @@ export const AudioWorkspace: React.FC<AudioWorkspaceProps> = ({
 
   const handleSongRowTap = useCallback(
     (entryId: string, isActive: boolean, listIds: string[]) => {
+      if (smartPick.suppressNextClickRef.current) return;
+      if (smartPick.pickMode) {
+        smartPick.togglePicked(entryId);
+        return;
+      }
       if (isActive) {
         setShowArtControls(true);
         setPlayerSheetOpen(true);
@@ -1379,7 +1598,7 @@ export const AudioWorkspace: React.FC<AudioWorkspaceProps> = ({
         onPlayTrack(entryId, listIds);
       }
     },
-    [onPlayTrack]
+    [onPlayTrack, smartPick.pickMode, smartPick.togglePicked, smartPick.suppressNextClickRef]
   );
 
   const handleOpenActionTrack = useCallback((entry: DeviceFileEntry) => {
@@ -1417,18 +1636,26 @@ export const AudioWorkspace: React.FC<AudioWorkspaceProps> = ({
         listIds={listIds}
         isActive={isActive}
         isRowPlaying={isActive && isPlaying}
+        pickMode={smartPick.pickMode}
+        isPicked={smartPick.pickedSet.has(entry.id)}
         accentLight={theme.accentLight}
         accentGradientFrom={theme.accentGradientFrom}
         accentGradientTo={theme.accentGradientTo}
         accentBorder={theme.accentBorder}
         accentSoftBg={theme.accentSoftBg}
         accentRowBg={theme.accentRowBg}
+        accentContrastText={theme.accentContrastText}
         wallpaperActive={wallpaperActive}
         ignoreTrackArt={ignoreTrackArt}
         showPlayedAt={showPlayedAt}
         secondaryCue={secondaryCue}
         onRowTap={handleSongRowTap}
         onOpenOptions={handleOpenActionTrack}
+        onTogglePick={smartPick.togglePicked}
+        onRailTouchStart={smartPick.handleRailTouchStart}
+        onRailMouseDown={smartPick.handleRailMouseDown}
+        onRowTouchStart={smartPick.handleRowTouchStart}
+        onRowTouchEnd={smartPick.handleRowTouchEnd}
       />
     );
   };
@@ -1463,24 +1690,6 @@ export const AudioWorkspace: React.FC<AudioWorkspaceProps> = ({
           <div className="flex items-center gap-1">
             <button
               type="button"
-              onClick={() =>
-                void onScanPhoneSongs(() => phoneFolderScanInputRef.current?.click())
-              }
-              disabled={scanningPhone}
-              aria-label="Scan phone for all songs"
-              title="Scan all songs in phone internal folders"
-              className="flex h-9 items-center gap-1.5 rounded-full border px-3 text-xs font-semibold disabled:opacity-60 transition-colors duration-300"
-              style={{
-                borderColor: theme.accentBorder,
-                backgroundColor: theme.accentSoftBg,
-                color: theme.accentLight,
-              }}
-            >
-              <RefreshCw className={`h-3.5 w-3.5 ${scanningPhone ? 'animate-spin' : ''}`} />
-              <span>{scanningPhone ? 'Scanning' : 'Scan'}</span>
-            </button>
-            <button
-              type="button"
               onClick={() => {
                 handleBackFromSubList();
                 setSubTab((t) => (t === 'search' ? 'songs' : 'search'));
@@ -1498,54 +1707,21 @@ export const AudioWorkspace: React.FC<AudioWorkspaceProps> = ({
             >
               <Search className="h-5 w-5" />
             </button>
-            <SortControl
-              value={sortState}
-              onChange={handleSortChange}
-              options={['folder', 'alpha', 'dateAdded', 'year', 'size', 'plays']}
-              accent="amber"
-              customAccentHex={wallpaperActive ? theme.accentLight : undefined}
-              customAccentSoftBg={wallpaperActive ? theme.accentSoftBg : undefined}
-              compact
-            />
-            <button
-              type="button"
-              onClick={() => setShowSleepTimerModal(true)}
-              aria-label={
-                sleepTimerRemainingSec !== null
-                  ? `Sleep timer ${formatCountdown(sleepTimerRemainingSec)}`
-                  : 'Sleep timer'
-              }
-              title="Sleep Timer"
-              className={`flex h-10 items-center gap-1.5 rounded-full transition-colors ${
-                sleepTimerRemainingSec !== null
-                  ? 'border px-2.5'
-                  : 'w-10 justify-center text-zinc-100 hover:bg-white/10'
-              }`}
-              style={
-                sleepTimerRemainingSec !== null
-                  ? {
-                      borderColor: theme.accentBorder,
-                      backgroundColor: theme.accentSoftBg,
-                      color: theme.accentLight,
-                    }
-                  : undefined
-              }
-            >
-              <Timer className="h-4.5 w-4.5 shrink-0" />
-              {sleepTimerRemainingSec !== null && (
-                <span className="font-mono text-[11px] font-semibold tabular-nums">
-                  {formatCountdown(sleepTimerRemainingSec)}
-                </span>
-              )}
-            </button>
             <button
               type="button"
               onClick={() => setShowPlayerSettings(true)}
               aria-label="Player settings"
               title="Player Settings"
-              className="flex h-10 w-10 items-center justify-center rounded-full text-zinc-100 hover:bg-white/10"
+              className="relative flex h-10 w-10 items-center justify-center rounded-full text-zinc-100 hover:bg-white/10"
             >
-              <Settings className="h-5 w-5" />
+              <Settings className={`h-5 w-5 ${scanningPhone ? 'animate-spin' : ''}`} />
+              {(sleepTimerRemainingSec !== null || smartPick.pickMode) && (
+                <span
+                  aria-hidden="true"
+                  className="absolute right-2 top-2 h-2 w-2 rounded-full"
+                  style={{ backgroundColor: theme.accentLight }}
+                />
+              )}
             </button>
           </div>
         </div>
@@ -1732,7 +1908,7 @@ export const AudioWorkspace: React.FC<AudioWorkspaceProps> = ({
       ) : subTab === 'search' ? (
         <div
           className={`steady-scroll relative flex-1 overflow-y-auto ${
-            currentEntry ? 'pb-24' : 'pb-6'
+            currentEntry || smartPick.pickMode ? 'pb-24' : 'pb-6'
           }`}
         >
           <div className="mx-auto max-w-3xl">
@@ -1773,7 +1949,7 @@ export const AudioWorkspace: React.FC<AudioWorkspaceProps> = ({
           onTouchStart={handleSubListTouchStart}
           onTouchEnd={handleSubListTouchEnd}
           className={`steady-scroll relative flex-1 overflow-y-auto ${
-            currentEntry ? 'pb-24' : 'pb-6'
+            currentEntry || smartPick.pickMode ? 'pb-24' : 'pb-6'
           }`}
         >
           <div className="flex flex-col">
@@ -1928,16 +2104,16 @@ export const AudioWorkspace: React.FC<AudioWorkspaceProps> = ({
             {/* SLIDE 0: Videos */}
             <div
               className={`steady-scroll h-full w-full shrink-0 overflow-y-auto ${
-                currentEntry ? 'pb-24' : 'pb-6'
+                currentEntry || smartPick.pickMode ? 'pb-24' : 'pb-6'
               }`}
             >
               {Math.abs(activePagerIndex - 0) <= 1 && (
               <div className="mx-auto max-w-3xl">
                 <div className="flex flex-wrap items-center justify-between gap-2 border-b border-white/10 px-4 py-3">
                   <div>
-                    <h2 className="font-display text-base font-semibold text-white">Device Videos</h2>
+                    <h2 className="font-display text-base font-semibold text-white">Saved Videos</h2>
                     <p className="font-mono text-xs text-zinc-400">
-                      {videoEntries.length} {videoEntries.length === 1 ? 'video' : 'videos'} on internal storage
+                      {videoEntries.length} {videoEntries.length === 1 ? 'video' : 'videos'} added by you
                     </p>
                   </div>
                   <div className="flex items-center gap-2">
@@ -1957,84 +2133,151 @@ export const AudioWorkspace: React.FC<AudioWorkspaceProps> = ({
                     <button
                       type="button"
                       onClick={() => videoUploadInputRef.current?.click()}
-                      className="flex min-h-[36px] items-center gap-1.5 rounded-xl border border-white/15 bg-white/5 px-3 text-xs font-medium text-zinc-200 hover:bg-white/10"
-                    >
-                      <Upload className="h-3.5 w-3.5" style={{ color: theme.accentLight }} />
-                      <span>Upload</span>
-                    </button>
-                    <button
-                      type="button"
-                      disabled={scanningPhone}
-                      onClick={() =>
-                        void onScanPhoneSongs(() => phoneFolderScanInputRef.current?.click())
-                      }
-                      className="flex min-h-[36px] items-center gap-1.5 rounded-xl px-3 text-xs font-semibold disabled:opacity-60"
+                      className="flex min-h-[36px] items-center gap-1.5 rounded-xl px-3 text-xs font-semibold"
                       style={{
                         backgroundImage: accentGradient,
                         color: theme.accentContrastText,
                       }}
                     >
-                      <RefreshCw className={`h-3.5 w-3.5 ${scanningPhone ? 'animate-spin' : ''}`} />
-                      <span>{scanningPhone ? 'Scanning…' : 'Scan'}</span>
+                      <Upload className="h-3.5 w-3.5" />
+                      <span>Upload Video / Subtitles</span>
                     </button>
                   </div>
                 </div>
                 {videoEntries.length === 0 ? (
                   <div className="px-6 py-16 text-center">
                     <Film className="mx-auto h-10 w-10 text-zinc-600" />
-                    <p className="mt-3 text-sm text-zinc-300">No video files found in storage.</p>
+                    <p className="mt-3 text-sm text-zinc-300">No uploaded videos yet.</p>
+                    <p className="mt-1 text-xs text-zinc-500">
+                      Only songs auto-scan from your folders — upload the videos you want saved here.
+                    </p>
                     <div className="mt-4 flex flex-wrap items-center justify-center gap-2">
                       <button
                         type="button"
-                        onClick={() =>
-                          void onScanPhoneSongs(() => phoneFolderScanInputRef.current?.click())
-                        }
+                        onClick={() => videoUploadInputRef.current?.click()}
                         className="rounded-xl px-4 py-2 text-xs font-semibold"
                         style={{
                           backgroundImage: accentGradient,
                           color: theme.accentContrastText,
                         }}
                       >
-                        Scan Internal Storage
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => videoUploadInputRef.current?.click()}
-                        className="rounded-xl border border-zinc-700 bg-zinc-900 px-4 py-2 text-xs font-medium text-zinc-200 hover:bg-zinc-800"
-                      >
-                        Upload Video & Subtitles
+                        Upload Video &amp; Subtitles
                       </button>
                     </div>
                   </div>
                 ) : (
-                  <div className="divide-y divide-white/5">
-                    {sortedVideoEntries.map((vid) => (
-                      <button
-                        key={vid.id}
-                        type="button"
-                        onClick={() => {
-                          onPauseAudio();
-                          setPlayingVideoEntry(vid);
-                        }}
-                        className="lightweight-row flex min-h-[64px] w-full items-center gap-3.5 px-4 py-2.5 text-left hover:bg-white/10"
-                      >
+                  <div className="space-y-0.5 px-1 py-1.5">
+                    {sortedVideoEntries.map((vid) => {
+                      const isPicked = smartPick.pickedSet.has(vid.id);
+                      const vMeta = videoMetaMap[vid.id];
+                      const cleanTitle = vid.name.replace(/\.[^.]+$/, '');
+                      const shortSide =
+                        vMeta?.videoWidth && vMeta?.videoHeight
+                          ? Math.min(vMeta.videoWidth, vMeta.videoHeight)
+                          : vMeta?.videoHeight || vMeta?.videoWidth || 0;
+                      const resLabel = shortSide > 0 ? `${shortSide}P` : '';
+                      const durLabel =
+                        vMeta?.duration && vMeta.duration > 0 ? formatDuration(vMeta.duration) : '';
+                      const videoSubline =
+                        resLabel && durLabel
+                          ? `${resLabel} | ${durLabel}`
+                          : durLabel ||
+                            resLabel ||
+                            `${vid.extension.toUpperCase()} · ${formatBytes(vid.size)}`;
+                      return (
                         <div
-                          className="flex h-12 w-12 shrink-0 items-center justify-center rounded-xl border border-white/10 bg-zinc-900/90"
-                          style={{ color: theme.accentLight }}
+                          key={vid.id}
+                          data-pick-id={vid.id}
+                          onTouchStart={(e) => smartPick.handleRowTouchStart(vid.id, e)}
+                          onTouchEnd={smartPick.handleRowTouchEnd}
+                          onTouchCancel={smartPick.handleRowTouchEnd}
+                          className={`lightweight-row flex min-h-[76px] w-full items-center gap-2.5 rounded-2xl px-2.5 py-2 transition-colors ${
+                            smartPick.pickMode ? 'select-none' : ''
+                          } ${isPicked ? '' : 'hover:bg-white/10'}`}
+                          style={isPicked ? { backgroundColor: theme.accentSoftBg } : undefined}
                         >
-                          <Film className="h-5 w-5" />
+                          {smartPick.pickMode && (
+                            <div
+                              data-pick-rail="true"
+                              role="checkbox"
+                              aria-checked={isPicked}
+                              aria-label={`Select ${vid.name}`}
+                              onTouchStart={(e) => smartPick.handleRailTouchStart(vid.id, e)}
+                              onMouseDown={(e) => smartPick.handleRailMouseDown(vid.id, e)}
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                smartPick.togglePicked(vid.id);
+                              }}
+                              style={{ touchAction: 'none' }}
+                              className="flex h-11 w-11 shrink-0 cursor-pointer items-center justify-center rounded-xl"
+                            >
+                              <span
+                                className="flex h-6 w-6 items-center justify-center rounded-lg border transition-colors"
+                                style={
+                                  isPicked
+                                    ? {
+                                        backgroundColor: theme.accentLight,
+                                        borderColor: theme.accentLight,
+                                        color: theme.accentContrastText,
+                                      }
+                                    : {
+                                        borderColor: 'rgba(255,255,255,0.28)',
+                                        backgroundColor: 'rgba(0,0,0,0.35)',
+                                      }
+                                }
+                              >
+                                {isPicked && <Check className="h-4 w-4 stroke-[3]" />}
+                              </span>
+                            </div>
+                          )}
+
+                          <button
+                            type="button"
+                            onClick={() => {
+                              if (smartPick.suppressNextClickRef.current) return;
+                              if (smartPick.pickMode) {
+                                smartPick.togglePicked(vid.id);
+                                return;
+                              }
+                              onPauseAudio();
+                              setPlayingVideoEntry(vid);
+                            }}
+                            className="flex min-w-0 flex-1 items-center gap-4 text-left focus:outline-none"
+                          >
+                            <div
+                              className="flex h-[64px] w-[114px] shrink-0 items-center justify-center overflow-hidden rounded-xl border border-white/10 bg-zinc-900/90"
+                              style={{ color: theme.accentLight }}
+                            >
+                              {vMeta?.coverUrl ? (
+                                <img
+                                  src={vMeta.coverUrl}
+                                  alt={cleanTitle}
+                                  loading="lazy"
+                                  decoding="async"
+                                  referrerPolicy="no-referrer"
+                                  className="h-full w-full object-cover"
+                                />
+                              ) : (
+                                <Film className="h-5 w-5" />
+                              )}
+                            </div>
+                            <div className="min-w-0 flex-1">
+                              <p
+                                className={`truncate text-[15px] font-semibold leading-snug ${
+                                  isPicked ? '' : 'text-white'
+                                }`}
+                                style={isPicked ? { color: theme.accentLight } : undefined}
+                              >
+                                {cleanTitle}
+                              </p>
+                              <p className="mt-1 truncate text-xs font-medium tabular-nums text-zinc-300/80">
+                                {videoSubline}
+                              </p>
+                            </div>
+                          </button>
                         </div>
-                        <div className="min-w-0 flex-1">
-                          <p className="truncate text-[15px] font-medium text-white">{vid.name}</p>
-                          <p className="truncate font-mono text-xs text-zinc-400">
-                            {vid.extension.toUpperCase()} · {formatBytes(vid.size)}
-                            {resolveAudioYear(vid).year ? ` · ${resolveAudioYear(vid).year}` : ''}
-                            {vid.folderPath ? ` · ${vid.folderPath}` : ''}
-                          </p>
-                        </div>
-                        <Play className="h-4 w-4 shrink-0" style={{ color: theme.accentLight }} />
-                      </button>
-                    ))}
+                      );
+                    })}
                   </div>
                 )}
               </div>
@@ -2044,7 +2287,7 @@ export const AudioWorkspace: React.FC<AudioWorkspaceProps> = ({
             {/* SLIDE 1: Songs */}
             <div
               className={`steady-scroll h-full w-full shrink-0 overflow-y-auto ${
-                currentEntry ? 'pb-24' : 'pb-6'
+                currentEntry || smartPick.pickMode ? 'pb-24' : 'pb-6'
               }`}
             >
               {Math.abs(activePagerIndex - 1) <= 1 && (
@@ -2180,7 +2423,7 @@ export const AudioWorkspace: React.FC<AudioWorkspaceProps> = ({
             {/* SLIDE 2: Audiobooks (Everything uploaded >15 min auto-leveled here) */}
             <div
               className={`steady-scroll h-full w-full shrink-0 overflow-y-auto ${
-                currentEntry ? 'pb-24' : 'pb-6'
+                currentEntry || smartPick.pickMode ? 'pb-24' : 'pb-6'
               }`}
             >
               {Math.abs(activePagerIndex - 2) <= 1 && (
@@ -2408,6 +2651,7 @@ export const AudioWorkspace: React.FC<AudioWorkspaceProps> = ({
                       {audiobookEntries.map((entry) => {
                         const meta = getMeta(entry);
                         const isActive = currentTrackId === entry.id;
+                        const isPicked = smartPick.pickedSet.has(entry.id);
                         const totalSec =
                           isActive && duration > 0 ? duration : meta.duration || 0;
                         const posSec = isActive
@@ -2423,14 +2667,64 @@ export const AudioWorkspace: React.FC<AudioWorkspaceProps> = ({
                         return (
                           <div
                             key={`book-${entry.id}`}
-                            className={`flex min-h-[76px] items-center gap-3 px-3.5 py-2.5 transition-colors ${
-                              isActive ? '' : 'hover:bg-white/5'
-                            }`}
-                            style={isActive ? { backgroundColor: theme.accentRowBg } : undefined}
+                            data-pick-id={entry.id}
+                            onTouchStart={(e) => smartPick.handleRowTouchStart(entry.id, e)}
+                            onTouchEnd={smartPick.handleRowTouchEnd}
+                            onTouchCancel={smartPick.handleRowTouchEnd}
+                            className={`flex min-h-[76px] items-center gap-2.5 px-3 py-2.5 transition-colors ${
+                              smartPick.pickMode ? 'select-none' : ''
+                            } ${isPicked || isActive ? '' : 'hover:bg-white/5'}`}
+                            style={
+                              isPicked
+                                ? { backgroundColor: theme.accentSoftBg }
+                                : isActive
+                                  ? { backgroundColor: theme.accentRowBg }
+                                  : undefined
+                            }
                           >
+                            {smartPick.pickMode && (
+                              <div
+                                data-pick-rail="true"
+                                role="checkbox"
+                                aria-checked={isPicked}
+                                aria-label={`Select ${meta.title}`}
+                                onTouchStart={(e) => smartPick.handleRailTouchStart(entry.id, e)}
+                                onMouseDown={(e) => smartPick.handleRailMouseDown(entry.id, e)}
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  smartPick.togglePicked(entry.id);
+                                }}
+                                style={{ touchAction: 'none' }}
+                                className="flex h-11 w-11 shrink-0 cursor-pointer items-center justify-center rounded-xl"
+                              >
+                                <span
+                                  className="flex h-6 w-6 items-center justify-center rounded-lg border transition-colors"
+                                  style={
+                                    isPicked
+                                      ? {
+                                          backgroundColor: theme.accentLight,
+                                          borderColor: theme.accentLight,
+                                          color: theme.accentContrastText,
+                                        }
+                                      : {
+                                          borderColor: 'rgba(255,255,255,0.28)',
+                                          backgroundColor: 'rgba(0,0,0,0.35)',
+                                        }
+                                  }
+                                >
+                                  {isPicked && <Check className="h-4 w-4 stroke-[3]" />}
+                                </span>
+                              </div>
+                            )}
+
                             <button
                               type="button"
                               onClick={() => {
+                                if (smartPick.suppressNextClickRef.current) return;
+                                if (smartPick.pickMode) {
+                                  smartPick.togglePicked(entry.id);
+                                  return;
+                                }
                                 if (isActive) {
                                   setShowArtControls(true);
                                   setPlayerSheetOpen(true);
@@ -2484,9 +2778,9 @@ export const AudioWorkspace: React.FC<AudioWorkspaceProps> = ({
                               <div className="min-w-0 flex-1">
                                 <p
                                   className={`truncate text-[15px] font-medium ${
-                                    isActive ? '' : 'text-white'
+                                    isActive || isPicked ? '' : 'text-white'
                                   }`}
-                                  style={isActive ? { color: theme.accentLight } : undefined}
+                                  style={isActive || isPicked ? { color: theme.accentLight } : undefined}
                                 >
                                   {meta.title}
                                 </p>
@@ -2515,37 +2809,43 @@ export const AudioWorkspace: React.FC<AudioWorkspaceProps> = ({
                               </div>
                             </button>
 
-                            <button
-                              type="button"
-                              onClick={() => {
-                                if (isActive) {
-                                  onTogglePlayPause();
-                                } else {
-                                  onPlayTrack(entry.id, audiobookQueueIds);
-                                }
-                              }}
-                              aria-label={isActive && isPlaying ? 'Pause' : 'Resume or play'}
-                              className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full transition-colors"
-                              style={{
-                                backgroundColor: theme.accentSoftBg,
-                                color: theme.accentLight,
-                              }}
-                            >
-                              {isActive && isPlaying ? (
-                                <Pause className="h-4 w-4" />
-                              ) : (
-                                <Play className="ml-0.5 h-4 w-4" />
-                              )}
-                            </button>
+                            {!smartPick.pickMode && (
+                              <>
+                                <button
+                                  type="button"
+                                  data-no-longpress="true"
+                                  onClick={() => {
+                                    if (isActive) {
+                                      onTogglePlayPause();
+                                    } else {
+                                      onPlayTrack(entry.id, audiobookQueueIds);
+                                    }
+                                  }}
+                                  aria-label={isActive && isPlaying ? 'Pause' : 'Resume or play'}
+                                  className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full transition-colors"
+                                  style={{
+                                    backgroundColor: theme.accentSoftBg,
+                                    color: theme.accentLight,
+                                  }}
+                                >
+                                  {isActive && isPlaying ? (
+                                    <Pause className="h-4 w-4" />
+                                  ) : (
+                                    <Play className="ml-0.5 h-4 w-4" />
+                                  )}
+                                </button>
 
-                            <button
-                              type="button"
-                              onClick={() => setActionTrack(entry)}
-                              aria-label={`Options for ${meta.title}`}
-                              className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full text-zinc-300 hover:bg-white/10 hover:text-white"
-                            >
-                              <MoreHorizontal className="h-5 w-5" />
-                            </button>
+                                <button
+                                  type="button"
+                                  data-no-longpress="true"
+                                  onClick={() => setActionTrack(entry)}
+                                  aria-label={`Options for ${meta.title}`}
+                                  className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full text-zinc-300 hover:bg-white/10 hover:text-white"
+                                >
+                                  <MoreHorizontal className="h-5 w-5" />
+                                </button>
+                              </>
+                            )}
                           </div>
                         );
                       })}
@@ -2559,7 +2859,7 @@ export const AudioWorkspace: React.FC<AudioWorkspaceProps> = ({
             {/* SLIDE 3: Recent */}
             <div
               className={`steady-scroll h-full w-full shrink-0 overflow-y-auto ${
-                currentEntry ? 'pb-24' : 'pb-6'
+                currentEntry || smartPick.pickMode ? 'pb-24' : 'pb-6'
               }`}
             >
               {Math.abs(activePagerIndex - 3) <= 1 && (
@@ -3254,8 +3554,118 @@ export const AudioWorkspace: React.FC<AudioWorkspaceProps> = ({
         </div>
       )}
 
+      {/* Smart Pick Batch Action Bar (replaces mini-player while Pick mode is active) */}
+      {smartPick.pickMode && !playerSheetOpen && (
+        <div className="pointer-events-none fixed inset-x-0 bottom-16 z-30 px-3 lg:bottom-4 lg:left-64">
+          <div
+            className="pointer-events-auto mx-auto flex max-w-3xl items-center justify-between gap-1.5 rounded-2xl border bg-zinc-950/95 px-2.5 py-1.5 shadow-2xl backdrop-blur-md"
+            style={{ borderColor: theme.accentBorder }}
+          >
+            <div className="flex min-w-0 items-center gap-1.5">
+              <span
+                className="flex h-8 min-w-[32px] items-center justify-center rounded-xl px-2 font-mono text-xs font-bold tabular-nums whitespace-nowrap"
+                style={{
+                  backgroundColor: theme.accent,
+                  color: theme.accentContrastText,
+                }}
+              >
+                {activePickedCount}
+              </span>
+              <button
+                type="button"
+                onClick={() =>
+                  allVisiblePicked ? smartPick.deselectAll() : smartPick.selectAllVisible()
+                }
+                disabled={activePickScopeIds.length === 0}
+                className="min-h-[38px] rounded-xl px-2.5 text-xs font-medium text-zinc-200 hover:bg-white/10 disabled:opacity-40 whitespace-nowrap"
+              >
+                {allVisiblePicked ? 'None' : 'All'}
+              </button>
+            </div>
+
+            <div className="flex items-center gap-1 overflow-x-auto no-scrollbar">
+              {!isVideoScope && (
+                <>
+                  <button
+                    type="button"
+                    disabled={pickedAudioEntries.length === 0}
+                    onClick={() => {
+                      const ids = pickedAudioEntries.map((e) => e.id);
+                      if (ids.length === 0) return;
+                      onPlayTrack(ids[0], ids);
+                      smartPick.exitPickMode();
+                    }}
+                    className="flex min-h-[38px] shrink-0 items-center gap-1.5 rounded-xl px-2.5 text-xs font-semibold hover:opacity-90 disabled:opacity-35 whitespace-nowrap"
+                    style={{
+                      backgroundColor: theme.accentSoftBg,
+                      color: theme.accentLight,
+                    }}
+                  >
+                    <Play className="h-3.5 w-3.5" />
+                    <span>Play</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    disabled={pickedAudioEntries.length === 0}
+                    onClick={() => {
+                      const ids = pickedAudioEntries.map((e) => e.id);
+                      if (ids.length === 0) return;
+                      if (onAddTracksToQueue) {
+                        onAddTracksToQueue(ids);
+                      } else {
+                        for (const id of ids) onAddToQueue(id, false);
+                      }
+                      smartPick.exitPickMode();
+                    }}
+                    className="flex min-h-[38px] shrink-0 items-center gap-1.5 rounded-xl px-2.5 text-xs font-medium text-zinc-100 hover:bg-white/10 disabled:opacity-35 whitespace-nowrap"
+                  >
+                    <ListMusic className="h-3.5 w-3.5" />
+                    <span>Queue</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    disabled={pickedAudioEntries.length === 0}
+                    onClick={() => {
+                      const ids = pickedAudioEntries.map((e) => e.id);
+                      if (ids.length === 0) return;
+                      setPlaylistPickerTrackIds(ids);
+                    }}
+                    className="flex min-h-[38px] shrink-0 items-center gap-1.5 rounded-xl px-2.5 text-xs font-medium text-zinc-100 hover:bg-white/10 disabled:opacity-35 whitespace-nowrap"
+                  >
+                    <Plus className="h-3.5 w-3.5" />
+                    <span>Playlist</span>
+                  </button>
+                </>
+              )}
+
+              <button
+                type="button"
+                disabled={activePickedCount === 0}
+                onClick={() => void handleDeletePickedBatch()}
+                aria-label="Delete picked items"
+                className="flex min-h-[38px] shrink-0 items-center gap-1 rounded-xl px-2.5 text-xs font-medium text-red-400 hover:bg-red-950/50 disabled:opacity-35 whitespace-nowrap"
+              >
+                <Trash2 className="h-3.5 w-3.5" />
+                <span>Delete</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={smartPick.exitPickMode}
+                aria-label="Exit smart pick"
+                className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl text-zinc-400 hover:bg-white/10 hover:text-white"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
       {/* Dynamic Artwork-Tinted Floating Mini-Player Bar (Tap or Swipe Up to Expand) */}
-      {currentEntry && currentMeta && !playerSheetOpen && (
+      {currentEntry && currentMeta && !playerSheetOpen && !smartPick.pickMode && (
         <div
           ref={miniBarRef}
           onTouchStart={handleMiniTouchStart}
@@ -3380,9 +3790,9 @@ export const AudioWorkspace: React.FC<AudioWorkspaceProps> = ({
             onTouchMove={handleSheetTouchMove}
             onTouchEnd={handleSheetTouchEnd}
             onTouchCancel={handleSheetTouchEnd}
-            className="relative flex h-[96dvh] w-full flex-col overflow-hidden rounded-t-3xl shadow-2xl will-change-transform sm:mx-auto sm:mb-4 sm:h-[92dvh] sm:max-w-lg sm:rounded-3xl"
+            className="relative flex h-[97dvh] w-full flex-col overflow-hidden rounded-t-2xl bg-black shadow-2xl will-change-transform sm:mx-auto sm:mb-4 sm:h-[93dvh] sm:max-w-lg sm:rounded-3xl"
             style={{
-              backgroundColor: effectivePalette.bg,
+              backgroundColor: fullBleedArt ? '#050507' : effectivePalette.bg,
               color: effectivePalette.text,
               transform: 'translate3d(0, 0px, 0)',
               transition:
@@ -3390,88 +3800,130 @@ export const AudioWorkspace: React.FC<AudioWorkspaceProps> = ({
             }}
           >
             {fullBleedArt ? (
-              /* Optional Full-Bleed Art Stage (toggled via top-right maximize/minimize icon) */
-              <div className="relative flex flex-1 flex-col overflow-hidden">
-                <div className="relative z-20 flex items-center justify-between px-4 pt-3 pb-2 bg-gradient-to-b from-black/70 to-transparent text-white">
-                  <button
-                    type="button"
-                    onClick={() => setPlayerSheetOpen(false)}
-                    aria-label="Collapse now playing"
-                    className="flex h-10 w-10 items-center justify-center rounded-full hover:bg-white/15"
-                  >
-                    <ChevronDown className="h-6 w-6" />
-                  </button>
-                  <span className="font-mono text-[11px] uppercase tracking-widest text-white/80">
-                    Now Playing
-                  </span>
-                  <button
-                    type="button"
-                    onClick={() => setFullBleedArt(false)}
-                    aria-label="Switch to card layout"
-                    title="Card Layout"
-                    className="flex h-10 w-10 items-center justify-center rounded-full hover:bg-white/15"
-                  >
-                    <Minimize2 className="h-4.5 w-4.5" />
-                  </button>
+              /* Full-Screen Art Stage with 3-second auto-hiding controls */
+              <div className="relative flex flex-1 flex-col overflow-hidden bg-black">
+                {/* Slim top drag-handle bar matching full-screen art frame */}
+                <div className="relative z-30 flex h-6 shrink-0 items-center justify-center bg-black/95 pointer-events-none">
+                  <div className="h-1 w-10 rounded-full bg-white/30" />
                 </div>
 
+                {/* Full-bleed artwork canvas — tapping toggles/reveals controls for 3s */}
                 <div
                   role="button"
                   tabIndex={0}
-                  onClick={() => setShowArtControls((v) => !v)}
+                  aria-label={showArtControls ? 'Hide playback controls' : 'Show playback controls'}
+                  onClick={() => {
+                    if (showArtControls) {
+                      clearArtControlsTimer();
+                      setShowArtControls(false);
+                    } else {
+                      bumpArtControlsTimer();
+                    }
+                  }}
                   onKeyDown={(e) => {
                     if (e.key === 'Enter' || e.key === ' ') {
                       e.preventDefault();
-                      setShowArtControls((v) => !v);
+                      if (showArtControls) {
+                        clearArtControlsTimer();
+                        setShowArtControls(false);
+                      } else {
+                        bumpArtControlsTimer();
+                      }
                     }
                   }}
-                  className="absolute inset-0 flex items-center justify-center bg-zinc-950"
+                  className="relative flex flex-1 items-center justify-center overflow-hidden bg-zinc-950 focus:outline-none"
                 >
                   {!ignoreTrackArt && currentMeta.coverUrl ? (
                     <img
                       src={currentMeta.coverUrl}
                       alt={currentMeta.title}
                       referrerPolicy="no-referrer"
-                      className="h-full w-full object-cover"
+                      className="h-full w-full object-cover select-none"
                     />
                   ) : (
                     <Music className="h-24 w-24 text-zinc-700" />
                   )}
 
+                  {/* Auto-hiding Controls Overlay (disappears after 3s, reappears on screen press) */}
                   <div
-                    className={`absolute inset-0 flex flex-col justify-end bg-gradient-to-b from-black/20 via-black/35 to-black/85 px-6 pb-8 text-white transition-opacity duration-300 ${
+                    className={`absolute inset-0 flex flex-col justify-between bg-gradient-to-b from-black/45 via-black/25 to-black/85 text-white transition-opacity duration-300 ${
                       showArtControls ? 'opacity-100' : 'pointer-events-none opacity-0'
                     }`}
                   >
-                    <div className="space-y-5">
-                      <div className="flex items-start justify-between gap-3">
+                    {/* Top Collapse / Card Toggle Bar */}
+                    <div
+                      onClick={(e) => e.stopPropagation()}
+                      className="flex items-center justify-between px-3 pt-2.5"
+                    >
+                      <button
+                        type="button"
+                        onClick={() => setPlayerSheetOpen(false)}
+                        aria-label="Collapse now playing"
+                        className="flex h-11 w-11 items-center justify-center rounded-full text-white/95 transition-colors hover:bg-white/15 active:scale-90"
+                      >
+                        <ChevronDown className="h-7 w-7 stroke-[2.2]" />
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() => {
+                          clearArtControlsTimer();
+                          setFullBleedArt(false);
+                        }}
+                        aria-label="Switch to card layout"
+                        title="Card Layout"
+                        className="flex h-10 w-10 items-center justify-center rounded-full text-white/75 transition-colors hover:bg-white/15 hover:text-white"
+                      >
+                        <Minimize2 className="h-4.5 w-4.5" />
+                      </button>
+                    </div>
+
+                    {/* Lower Controls Cluster (Title, Actions, Scrubber, Transport, Bottom Bar) */}
+                    <div className="px-6 pb-5 pt-6 space-y-5">
+                      <div className="space-y-2">
                         <div className="min-w-0">
                           {isCurrentAudiobook && (
-                            <span className="mb-1 inline-flex items-center gap-1 rounded-full border border-orange-400/40 bg-orange-500/25 px-2 py-0.5 font-mono text-[10px] font-semibold uppercase tracking-wider text-orange-200">
+                            <span className="mb-1.5 inline-flex items-center gap-1 rounded-full border border-orange-400/40 bg-orange-500/25 px-2 py-0.5 font-mono text-[10px] font-semibold uppercase tracking-wider text-orange-200">
                               <BookOpen className="h-3 w-3" />
                               Audiobook · {audiobookSpeed}×
                             </span>
                           )}
-                          <h2 className="truncate text-2xl font-bold">{currentMeta.title}</h2>
-                          <p className="truncate text-sm text-white/80">{currentMeta.artist}</p>
+                          <h2 className="line-clamp-3 text-[26px] font-bold leading-[1.18] tracking-tight text-white drop-shadow-[0_2px_10px_rgba(0,0,0,0.85)]">
+                            {currentMeta.title}
+                          </h2>
+                          {currentMeta.artist && currentMeta.artist !== '<unknown>' && (
+                            <p className="mt-1 truncate text-sm font-medium text-white/80 drop-shadow">
+                              {currentMeta.artist}
+                            </p>
+                          )}
                         </div>
+
                         <div
-                          onClick={(e) => e.stopPropagation()}
-                          className="flex shrink-0 items-center gap-1"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            bumpArtControlsTimer();
+                          }}
+                          className="flex items-center justify-end gap-1.5"
                         >
                           {isCurrentAudiobook && (
                             <>
                               <button
                                 type="button"
-                                onClick={cycleAudiobookSpeed}
+                                onClick={() => {
+                                  bumpArtControlsTimer();
+                                  cycleAudiobookSpeed();
+                                }}
                                 aria-label="Change audiobook speed"
-                                className="flex h-9 items-center rounded-full border border-white/25 bg-black/40 px-2.5 font-mono text-xs font-semibold text-white hover:bg-white/15"
+                                className="flex h-9 items-center rounded-full border border-white/25 bg-black/45 px-2.5 font-mono text-xs font-semibold text-white hover:bg-white/15"
                               >
                                 {audiobookSpeed}×
                               </button>
                               <button
                                 type="button"
-                                onClick={() => onAddAudiobookBookmark(currentEntry.id, currentTime)}
+                                onClick={() => {
+                                  bumpArtControlsTimer();
+                                  onAddAudiobookBookmark(currentEntry.id, currentTime);
+                                }}
                                 aria-label="Bookmark timestamp"
                                 title="Bookmark current position"
                                 className="flex h-10 w-10 items-center justify-center rounded-full hover:bg-white/15"
@@ -3482,31 +3934,46 @@ export const AudioWorkspace: React.FC<AudioWorkspaceProps> = ({
                           )}
                           <button
                             type="button"
-                            onClick={() => onToggleFavorite(currentEntry.id)}
+                            onClick={() => {
+                              bumpArtControlsTimer();
+                              onToggleFavorite(currentEntry.id);
+                            }}
                             aria-label="Toggle favorite"
-                            className="flex h-10 w-10 items-center justify-center rounded-full hover:bg-white/15"
+                            className="flex h-10 w-10 items-center justify-center rounded-full hover:bg-white/15 active:scale-90"
                           >
                             <Heart
-                              className={`h-5 w-5 ${
-                                currentMeta.isFavorite ? 'fill-rose-500 text-rose-500' : 'text-white'
+                              className={`h-5 w-5 drop-shadow ${
+                                currentMeta.isFavorite
+                                  ? 'fill-rose-500 text-rose-500'
+                                  : 'text-white/90'
                               }`}
                             />
                           </button>
                           <button
                             type="button"
-                            onClick={() => setActionTrack(currentEntry)}
+                            onClick={() => {
+                              clearArtControlsTimer();
+                              setActionTrack(currentEntry);
+                            }}
                             aria-label="Track options"
-                            className="flex h-10 w-10 items-center justify-center rounded-full hover:bg-white/15"
+                            className="flex h-10 w-10 items-center justify-center rounded-full text-white/90 hover:bg-white/15 active:scale-90"
                           >
-                            <MoreVertical className="h-5 w-5" />
+                            <MoreVertical className="h-5 w-5 drop-shadow" />
                           </button>
                         </div>
                       </div>
 
+                      {/* Scrubber + Timestamps */}
                       <div
                         data-sheet-no-drag="true"
-                        onClick={(e) => e.stopPropagation()}
-                        onPointerDown={(e) => e.stopPropagation()}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          bumpArtControlsTimer();
+                        }}
+                        onPointerDown={(e) => {
+                          e.stopPropagation();
+                          bumpArtControlsTimer();
+                        }}
                         className="space-y-1"
                       >
                         <SteadyScrubber
@@ -3515,17 +3982,21 @@ export const AudioWorkspace: React.FC<AudioWorkspaceProps> = ({
                           max={duration || 1}
                           step={0.1}
                           accentColor="#ffffff"
-                          trackStyle={{ backgroundColor: 'rgba(255,255,255,0.25)' }}
+                          trackStyle={{ backgroundColor: 'rgba(255,255,255,0.28)' }}
                           thumbBorderColor="#070709"
                           ariaLabel="Seek audio position"
-                          onChange={onSeek}
+                          onChange={(t) => {
+                            bumpArtControlsTimer();
+                            onSeek(t);
+                          }}
                         />
-                        <div className="flex justify-between font-mono text-xs text-white/80">
+                        <div className="flex justify-between font-mono text-xs font-medium text-white/85 tabular-nums drop-shadow">
                           <span>{formatDuration(currentTime)}</span>
                           <span>{formatDuration(duration)}</span>
                         </div>
                       </div>
 
+                      {/* Forward / Play-Pause / Backward Transport Controls */}
                       <div
                         onClick={(e) => e.stopPropagation()}
                         className="flex items-center justify-around pt-1"
@@ -3533,7 +4004,10 @@ export const AudioWorkspace: React.FC<AudioWorkspaceProps> = ({
                         {isCurrentAudiobook && (
                           <button
                             type="button"
-                            onClick={() => onSeek(Math.max(0, currentTime - 15))}
+                            onClick={() => {
+                              bumpArtControlsTimer();
+                              onSeek(Math.max(0, currentTime - 15));
+                            }}
                             aria-label="Rewind 15 seconds"
                             className="flex h-12 w-12 flex-col items-center justify-center rounded-full hover:bg-white/15 active:scale-90"
                           >
@@ -3543,38 +4017,50 @@ export const AudioWorkspace: React.FC<AudioWorkspaceProps> = ({
                         )}
                         <button
                           type="button"
-                          onClick={onPrevTrack}
+                          onClick={() => {
+                            bumpArtControlsTimer();
+                            onPrevTrack();
+                          }}
                           aria-label="Previous track"
                           className="flex h-14 w-14 items-center justify-center rounded-full hover:bg-white/15 active:scale-90"
                         >
-                          <SkipBack className="h-8 w-8 fill-white" />
+                          <SkipBack className="h-9 w-9 fill-white drop-shadow" />
                         </button>
                         <button
                           type="button"
-                          onClick={onTogglePlayPause}
+                          onClick={() => {
+                            bumpArtControlsTimer();
+                            onTogglePlayPause();
+                          }}
                           aria-label={isPlaying ? 'Pause' : 'Play'}
-                          className="flex h-16 w-16 items-center justify-center rounded-full bg-white text-zinc-950 shadow-lg active:scale-95"
+                          className="flex h-[74px] w-[74px] items-center justify-center rounded-xl border-2 border-white/90 bg-black/25 text-white shadow-xl backdrop-blur-[2px] transition-transform active:scale-95"
                         >
                           {isPlaying ? (
-                            <Pause className="h-8 w-8 fill-zinc-950" />
+                            <Pause className="h-10 w-10 fill-white" />
                           ) : (
-                            <Play className="ml-0.5 h-8 w-8 fill-zinc-950" />
+                            <Play className="ml-1 h-10 w-10 fill-white" />
                           )}
                         </button>
                         <button
                           type="button"
-                          onClick={onNextTrack}
+                          onClick={() => {
+                            bumpArtControlsTimer();
+                            onNextTrack();
+                          }}
                           aria-label="Next track"
                           className="flex h-14 w-14 items-center justify-center rounded-full hover:bg-white/15 active:scale-90"
                         >
-                          <SkipForward className="h-8 w-8 fill-white" />
+                          <SkipForward className="h-9 w-9 fill-white drop-shadow" />
                         </button>
                         {isCurrentAudiobook && (
                           <button
                             type="button"
-                            onClick={() =>
-                              onSeek(Math.min(currentEffectiveDuration || currentTime + 30, currentTime + 30))
-                            }
+                            onClick={() => {
+                              bumpArtControlsTimer();
+                              onSeek(
+                                Math.min(currentEffectiveDuration || currentTime + 30, currentTime + 30)
+                              );
+                            }}
                             aria-label="Forward 30 seconds"
                             className="flex h-12 w-12 flex-col items-center justify-center rounded-full hover:bg-white/15 active:scale-90"
                           >
@@ -3582,6 +4068,68 @@ export const AudioWorkspace: React.FC<AudioWorkspaceProps> = ({
                             <span className="font-mono text-[9px] font-bold">30s</span>
                           </button>
                         )}
+                      </div>
+
+                      {/* Bottom Utility Bar */}
+                      <div
+                        onClick={(e) => e.stopPropagation()}
+                        className="flex items-center justify-between pt-2"
+                      >
+                        <button
+                          type="button"
+                          onClick={() => {
+                            clearArtControlsTimer();
+                            setShowPlayerSettings(true);
+                          }}
+                          aria-label="Player settings"
+                          className="flex h-11 w-11 items-center justify-center rounded-full text-white/85 hover:bg-white/15 active:scale-90"
+                        >
+                          <SlidersHorizontal className="h-5 w-5" />
+                        </button>
+
+                        <div className="flex items-center gap-2">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              bumpArtControlsTimer();
+                              onToggleShuffle();
+                            }}
+                            aria-label={`Shuffle ${shuffle ? 'On' : 'Off'}`}
+                            className={`flex h-9 items-center gap-1.5 rounded-full px-3 text-xs font-semibold transition-colors ${
+                              shuffle
+                                ? 'bg-white text-zinc-950'
+                                : 'bg-white/15 text-white hover:bg-white/25'
+                            }`}
+                          >
+                            <Shuffle className="h-3.5 w-3.5" />
+                            <span>{shuffle ? 'Shuffle' : 'Shuffle'}</span>
+                          </button>
+
+                          <button
+                            type="button"
+                            onClick={() => {
+                              clearArtControlsTimer();
+                              onOpenArtworkEditor(currentEntry);
+                            }}
+                            aria-label="Edit artwork and tags"
+                            className="flex h-9 items-center gap-1.5 rounded-full bg-white/15 px-3 text-xs font-medium text-white hover:bg-white/25"
+                          >
+                            <Tag className="h-3.5 w-3.5" />
+                            <span>Art &amp; Tags</span>
+                          </button>
+                        </div>
+
+                        <button
+                          type="button"
+                          onClick={() => {
+                            clearArtControlsTimer();
+                            setShowNowPlayingQueue(true);
+                          }}
+                          aria-label="Playing queue"
+                          className="flex h-11 w-11 items-center justify-center rounded-full text-white/85 hover:bg-white/15 active:scale-90"
+                        >
+                          <ListMusic className="h-5 w-5" />
+                        </button>
                       </div>
                     </div>
                   </div>
@@ -4168,7 +4716,7 @@ export const AudioWorkspace: React.FC<AudioWorkspaceProps> = ({
               <button
                 type="button"
                 onClick={() => {
-                  setPlaylistPickerTrackId(actionTrack.id);
+                  setPlaylistPickerTrackIds([actionTrack.id]);
                   setActionTrack(null);
                 }}
                 className="flex min-h-[48px] w-full items-center gap-3 rounded-xl px-3 text-sm text-zinc-100 hover:bg-zinc-800"
@@ -4270,23 +4818,61 @@ export const AudioWorkspace: React.FC<AudioWorkspaceProps> = ({
         </div>
       )}
 
-      {/* Pick Playlist Modal */}
-      {playlistPickerTrackId && (
+      {/* Pick Playlist Modal (Single Track or Smart Pick Batch) */}
+      {playlistPickerTrackIds && playlistPickerTrackIds.length > 0 && (
         <div
           className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-4"
-          onClick={() => setPlaylistPickerTrackId(null)}
+          onClick={() => {
+            setPlaylistPickerTrackIds(null);
+            setQuickPlaylistName('');
+          }}
         >
           <div
             onClick={(e) => e.stopPropagation()}
             className="w-full max-w-sm space-y-3 rounded-2xl border border-zinc-800 bg-[#141418] p-5"
           >
-            <h3 className="font-display text-base font-semibold text-white">Add to playlist</h3>
-            {playlists.filter((p) => !p.isSmart).length === 0 ? (
-              <p className="text-xs text-zinc-400">
-                No manual playlists yet. Create one first in Library.
-              </p>
-            ) : (
-              <div className="max-h-60 space-y-1 overflow-y-auto steady-scroll">
+            <div className="flex items-center justify-between">
+              <h3 className="font-display text-base font-semibold text-white">
+                {playlistPickerTrackIds.length === 1
+                  ? 'Add to playlist'
+                  : `Add ${playlistPickerTrackIds.length} songs to playlist`}
+              </h3>
+            </div>
+
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                const name = quickPlaylistName.trim();
+                if (!name) return;
+                if (onCreatePlaylistWithTracks) {
+                  onCreatePlaylistWithTracks(name, playlistPickerTrackIds);
+                } else {
+                  onCreatePlaylist(name);
+                }
+                setQuickPlaylistName('');
+                setPlaylistPickerTrackIds(null);
+                smartPick.exitPickMode();
+              }}
+              className="flex items-center gap-2"
+            >
+              <input
+                type="text"
+                value={quickPlaylistName}
+                onChange={(e) => setQuickPlaylistName(e.target.value)}
+                placeholder="New playlist name..."
+                className="min-h-[42px] flex-1 rounded-xl border border-zinc-800 bg-zinc-950 px-3 text-sm text-white placeholder:text-zinc-500 focus:border-violet-500 focus:outline-none"
+              />
+              <button
+                type="submit"
+                disabled={!quickPlaylistName.trim()}
+                className="min-h-[42px] shrink-0 rounded-xl bg-violet-600 px-3.5 text-xs font-semibold text-white hover:bg-violet-500 disabled:opacity-40 whitespace-nowrap"
+              >
+                Create &amp; Add
+              </button>
+            </form>
+
+            {playlists.filter((p) => !p.isSmart).length > 0 && (
+              <div className="max-h-52 space-y-1 overflow-y-auto border-t border-zinc-800/80 pt-2 steady-scroll">
                 {playlists
                   .filter((p) => !p.isSmart)
                   .map((pl) => (
@@ -4294,8 +4880,18 @@ export const AudioWorkspace: React.FC<AudioWorkspaceProps> = ({
                       key={pl.id}
                       type="button"
                       onClick={() => {
-                        onAddTrackToPlaylist(pl.id, playlistPickerTrackId);
-                        setPlaylistPickerTrackId(null);
+                        if (onAddTracksToPlaylist) {
+                          onAddTracksToPlaylist(pl.id, playlistPickerTrackIds);
+                        } else {
+                          for (const id of playlistPickerTrackIds) {
+                            onAddTrackToPlaylist(pl.id, id);
+                          }
+                        }
+                        setPlaylistPickerTrackIds(null);
+                        setQuickPlaylistName('');
+                        if (playlistPickerTrackIds.length > 1) {
+                          smartPick.exitPickMode();
+                        }
                       }}
                       className="flex min-h-[44px] w-full items-center justify-between rounded-xl px-3 text-sm text-zinc-100 hover:bg-zinc-800"
                     >
@@ -4305,9 +4901,13 @@ export const AudioWorkspace: React.FC<AudioWorkspaceProps> = ({
                   ))}
               </div>
             )}
+
             <button
               type="button"
-              onClick={() => setPlaylistPickerTrackId(null)}
+              onClick={() => {
+                setPlaylistPickerTrackIds(null);
+                setQuickPlaylistName('');
+              }}
               className="min-h-[44px] w-full rounded-xl border border-zinc-800 text-sm text-zinc-300 hover:bg-zinc-900"
             >
               Close
@@ -4662,6 +5262,73 @@ export const AudioWorkspace: React.FC<AudioWorkspaceProps> = ({
 
             {/* Track & Storage Actions */}
             <div className="space-y-1.5">
+              <div className="flex min-h-[48px] w-full items-center justify-between gap-3 rounded-xl border border-zinc-800 bg-zinc-950 px-3.5 py-2 text-sm text-zinc-100">
+                <div className="min-w-0">
+                  <p className="font-medium text-zinc-100">Sort Library</p>
+                  <p className="text-[11px] text-zinc-400">
+                    Folder tree, A–Z, date added, year, size or plays
+                  </p>
+                </div>
+                <SortControl
+                  value={sortState}
+                  onChange={handleSortChange}
+                  options={['folder', 'alpha', 'dateAdded', 'year', 'size', 'plays']}
+                  accent="amber"
+                  customAccentHex={wallpaperActive ? theme.accentLight : undefined}
+                  customAccentSoftBg={wallpaperActive ? theme.accentSoftBg : undefined}
+                  compact
+                />
+              </div>
+
+              <button
+                type="button"
+                onClick={() => {
+                  smartPick.togglePickMode();
+                  setShowPlayerSettings(false);
+                }}
+                className="flex min-h-[46px] w-full items-center justify-between gap-3 rounded-xl border border-zinc-800 bg-zinc-950 px-3.5 text-left text-sm text-zinc-100 hover:bg-zinc-900"
+              >
+                <span className="flex items-center gap-3">
+                  <ListChecks className="h-4 w-4 shrink-0 text-amber-400" />
+                  <span>
+                    <span className="block font-medium text-zinc-100">Smart Pick (Select Many)</span>
+                    <span className="block text-[11px] text-zinc-400">
+                      Show checkboxes or long-press &amp; drag finger over items
+                    </span>
+                  </span>
+                </span>
+                <span className="font-mono text-[11px] text-amber-300">
+                  {smartPick.pickMode ? 'On' : 'Off'}
+                </span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => {
+                  setShowPlayerSettings(false);
+                  void onScanPhoneSongs(() => phoneFolderScanInputRef.current?.click());
+                }}
+                disabled={scanningPhone}
+                className="flex min-h-[46px] w-full items-center justify-between gap-3 rounded-xl border border-zinc-800 bg-zinc-950 px-3.5 text-left text-sm text-zinc-100 hover:bg-zinc-900 disabled:opacity-60"
+              >
+                <span className="flex items-center gap-3">
+                  <RefreshCw
+                    className={`h-4 w-4 shrink-0 text-amber-400 ${
+                      scanningPhone ? 'animate-spin' : ''
+                    }`}
+                  />
+                  <span>
+                    <span className="block font-medium text-zinc-100">Scan Phone Songs</span>
+                    <span className="block text-[11px] text-zinc-400">
+                      Find all audio files across internal phone folders
+                    </span>
+                  </span>
+                </span>
+                <span className="font-mono text-[11px] text-zinc-400">
+                  {scanningPhone ? 'Scanning' : 'Scan'}
+                </span>
+              </button>
+
               <button
                 type="button"
                 onClick={() => {

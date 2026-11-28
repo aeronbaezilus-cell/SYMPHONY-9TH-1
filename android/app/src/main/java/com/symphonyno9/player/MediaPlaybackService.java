@@ -27,6 +27,7 @@ import androidx.annotation.Nullable;
 import androidx.core.app.NotificationCompat;
 import androidx.core.app.ServiceCompat;
 import androidx.core.content.ContextCompat;
+import android.provider.Settings;
 import androidx.media.app.NotificationCompat.MediaStyle;
 
 public class MediaPlaybackService extends Service {
@@ -41,6 +42,7 @@ public class MediaPlaybackService extends Service {
     public static final String ACTION_NEXT = "com.symphonyno9.player.ACTION_NEXT";
     public static final String ACTION_FAVORITE = "com.symphonyno9.player.ACTION_FAVORITE";
     public static final String ACTION_STOP = "com.symphonyno9.player.ACTION_STOP";
+    public static final String ACTION_SET_OVERLAY = "com.symphonyno9.player.ACTION_SET_OVERLAY";
 
     private static final String CUSTOM_ACTION_FAVORITE = "com.symphonyno9.player.CUSTOM_FAVORITE";
     private static final String CUSTOM_ACTION_CLOSE = "com.symphonyno9.player.CUSTOM_CLOSE";
@@ -54,6 +56,13 @@ public class MediaPlaybackService extends Service {
     public static final String EXTRA_POSITION_MS = "positionMs";
     public static final String EXTRA_PLAYBACK_SPEED = "playbackSpeed";
     public static final String EXTRA_ARTWORK_BASE64 = "artworkBase64";
+    public static final String EXTRA_OVERLAY_ENABLED = "overlayEnabled";
+
+    private static volatile String pendingArtworkBase64 = null;
+
+    public static void setPendingArtworkBase64(@Nullable String base64) {
+        pendingArtworkBase64 = (base64 != null && !base64.isEmpty()) ? base64 : null;
+    }
 
     private MediaSessionCompat mediaSession;
     private Bitmap lastArtworkBitmap;
@@ -66,8 +75,10 @@ public class MediaPlaybackService extends Service {
     private boolean currentIsPlaying = false;
     private boolean currentIsFavorite = false;
     private long currentDurationMs = 0L;
+    private long currentPositionMs = 0L;
     private float currentPlaybackSpeed = 1.0f;
     private boolean hasActiveForeground = false;
+    private boolean overlayEnabled = false;
 
     @Override
     public void onCreate() {
@@ -109,6 +120,7 @@ public class MediaPlaybackService extends Service {
                 } else if (CUSTOM_ACTION_CLOSE.equals(action)) {
                     MediaNotificationPlugin.dispatchMediaAction("stop", -1);
                     hasActiveForeground = false;
+                    syncFloatingOverlay(false);
                     stopForegroundCompat();
                     stopSelf();
                 }
@@ -118,6 +130,7 @@ public class MediaPlaybackService extends Service {
             public void onStop() {
                 MediaNotificationPlugin.dispatchMediaAction("stop", -1);
                 hasActiveForeground = false;
+                syncFloatingOverlay(false);
                 stopForegroundCompat();
                 stopSelf();
             }
@@ -154,9 +167,16 @@ public class MediaPlaybackService extends Service {
         if (ACTION_STOP.equals(action)) {
             MediaNotificationPlugin.dispatchMediaAction("stop", -1);
             hasActiveForeground = false;
+            syncFloatingOverlay(false);
             stopForegroundCompat();
             stopSelf();
             return START_NOT_STICKY;
+        }
+
+        if (ACTION_SET_OVERLAY.equals(action)) {
+            overlayEnabled = intent.getBooleanExtra(EXTRA_OVERLAY_ENABLED, false);
+            syncFloatingOverlay(overlayEnabled && hasActiveForeground);
+            return START_STICKY;
         }
 
         if (ACTION_UPDATE_POSITION.equals(action)) {
@@ -165,18 +185,35 @@ public class MediaPlaybackService extends Service {
             }
             boolean isPlaying = intent.getBooleanExtra(EXTRA_IS_PLAYING, currentIsPlaying);
             long durationMs = intent.getLongExtra(EXTRA_DURATION_MS, currentDurationMs);
-            long positionMs = intent.getLongExtra(EXTRA_POSITION_MS, 0L);
+            long positionMs = intent.getLongExtra(EXTRA_POSITION_MS, currentPositionMs);
             float speed = intent.getFloatExtra(EXTRA_PLAYBACK_SPEED, currentPlaybackSpeed);
 
+            boolean playChanged = (isPlaying != currentIsPlaying);
+            boolean durationUpdated = (durationMs > 0L && Math.abs(durationMs - currentDurationMs) > 500L);
             currentIsPlaying = isPlaying;
+            currentPositionMs = Math.max(0L, positionMs);
             currentPlaybackSpeed = speed > 0f ? speed : 1.0f;
 
-            if (durationMs > 0L && durationMs != currentDurationMs) {
+            if (durationUpdated) {
                 currentDurationMs = durationMs;
                 Bitmap art = lastArtworkBitmap != null ? lastArtworkBitmap : getDefaultArtworkBitmap();
-                updateSessionMetadata(currentTitle, currentArtist, currentAlbum, currentDurationMs, art);
+                updateSessionAndNotification(
+                    currentTitle,
+                    currentArtist,
+                    currentAlbum,
+                    currentIsPlaying,
+                    currentIsFavorite,
+                    currentDurationMs,
+                    currentPositionMs,
+                    currentPlaybackSpeed,
+                    art
+                );
+            } else {
+                updatePlaybackStateOnly(currentIsPlaying, currentPositionMs, currentPlaybackSpeed);
             }
-            updatePlaybackStateOnly(currentIsPlaying, positionMs, currentPlaybackSpeed);
+            if (playChanged && overlayEnabled) {
+                syncFloatingOverlay(true);
+            }
             return START_STICKY;
         }
 
@@ -190,6 +227,9 @@ public class MediaPlaybackService extends Service {
             long positionMs = intent.getLongExtra(EXTRA_POSITION_MS, 0L);
             float speed = intent.getFloatExtra(EXTRA_PLAYBACK_SPEED, 1.0f);
             String artData = intent.getStringExtra(EXTRA_ARTWORK_BASE64);
+            if (artData == null || artData.isEmpty()) {
+                artData = pendingArtworkBase64;
+            }
 
             currentTitle = (title != null && !title.isEmpty()) ? title : "Symphony No. 9";
             currentArtist = (artist != null && !artist.isEmpty()) ? artist : "<unknown>";
@@ -197,6 +237,7 @@ public class MediaPlaybackService extends Service {
             currentIsPlaying = isPlaying;
             currentIsFavorite = isFavorite;
             currentDurationMs = Math.max(0L, durationMs);
+            currentPositionMs = Math.max(0L, positionMs);
             currentPlaybackSpeed = speed > 0f ? speed : 1.0f;
 
             Bitmap artBitmap = resolveArtworkBitmap(artData);
@@ -207,13 +248,35 @@ public class MediaPlaybackService extends Service {
                 currentIsPlaying,
                 currentIsFavorite,
                 currentDurationMs,
-                positionMs,
+                currentPositionMs,
                 currentPlaybackSpeed,
                 artBitmap
             );
+            if (overlayEnabled) {
+                syncFloatingOverlay(true);
+            }
         }
 
         return START_STICKY;
+    }
+
+    private void syncFloatingOverlay(boolean show) {
+        try {
+            boolean canDraw = Build.VERSION.SDK_INT < Build.VERSION_CODES.M || Settings.canDrawOverlays(this);
+            Intent overlayIntent = new Intent(this, FloatingOverlayService.class);
+            if (show && canDraw) {
+                overlayIntent.setAction(FloatingOverlayService.ACTION_SHOW_OR_UPDATE);
+                overlayIntent.putExtra(FloatingOverlayService.EXTRA_TITLE, currentTitle);
+                overlayIntent.putExtra(FloatingOverlayService.EXTRA_ARTIST, currentArtist);
+                overlayIntent.putExtra(FloatingOverlayService.EXTRA_IS_PLAYING, currentIsPlaying);
+                startService(overlayIntent);
+            } else {
+                overlayIntent.setAction(FloatingOverlayService.ACTION_HIDE);
+                startService(overlayIntent);
+            }
+        } catch (Exception ignored) {
+            // ignore overlay start failures
+        }
     }
 
     private Bitmap createDefaultArtworkBitmap() {
@@ -288,7 +351,9 @@ public class MediaPlaybackService extends Service {
     ) {
         MediaMetadataCompat.Builder metaBuilder = new MediaMetadataCompat.Builder()
             .putString(MediaMetadataCompat.METADATA_KEY_TITLE, title)
+            .putString(MediaMetadataCompat.METADATA_KEY_DISPLAY_TITLE, title)
             .putString(MediaMetadataCompat.METADATA_KEY_ARTIST, artist)
+            .putString(MediaMetadataCompat.METADATA_KEY_DISPLAY_SUBTITLE, artist)
             .putString(MediaMetadataCompat.METADATA_KEY_ALBUM, album)
             .putLong(MediaMetadataCompat.METADATA_KEY_DURATION, Math.max(0L, durationMs));
 
