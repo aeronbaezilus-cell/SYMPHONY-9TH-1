@@ -13,17 +13,42 @@ export interface NativeScannedFile {
   mimeType: string;
 }
 
+export interface NativePermissionStatus {
+  granted: boolean;
+  allFilesGranted: boolean;
+  overlayGranted: boolean;
+}
+
+export interface NativeAudioMetadata {
+  title?: string;
+  artist?: string;
+  album?: string;
+  genre?: string;
+  year?: number;
+  durationSec?: number;
+  artworkDataUrl?: string;
+}
+
+export interface NativeVideoMetadata {
+  durationSec?: number;
+  videoWidth?: number;
+  videoHeight?: number;
+  artworkDataUrl?: string;
+}
+
 interface InternalStoragePluginInterface {
-  checkPermissions: () => Promise<{ granted: boolean; allFilesGranted: boolean }>;
-  requestAllStoragePermissions: (options?: { openAllFilesSettings?: boolean }) => Promise<{
-    granted: boolean;
-    allFilesGranted: boolean;
-  }>;
-  scanInternalStorage: () => Promise<{
+  checkPermissions: () => Promise<NativePermissionStatus>;
+  requestAllStoragePermissions: (options?: {
+    openAllFilesSettings?: boolean;
+  }) => Promise<NativePermissionStatus>;
+  requestOverlayPermission: () => Promise<{ overlayGranted: boolean }>;
+  scanInternalStorage: (options?: { includeVideos?: boolean }) => Promise<{
     files: NativeScannedFile[];
     folders: string[];
     rootName: string;
   }>;
+  getAudioMetadata?: (options: { absolutePath: string }) => Promise<NativeAudioMetadata>;
+  getVideoMetadata?: (options: { absolutePath: string }) => Promise<NativeVideoMetadata>;
   deleteFileAtPath: (options: { absolutePath: string }) => Promise<{ deleted: boolean }>;
   renameFileAtPath: (options: {
     absolutePath: string;
@@ -50,40 +75,95 @@ export function isNativeAndroidStorageAvailable(): boolean {
   return Boolean(getNativeStoragePlugin());
 }
 
-export async function checkNativeStoragePermissions(): Promise<{
-  granted: boolean;
-  allFilesGranted: boolean;
-}> {
+export async function checkNativeStoragePermissions(): Promise<NativePermissionStatus> {
   const plugin = getNativeStoragePlugin();
-  if (!plugin) return { granted: false, allFilesGranted: false };
+  if (!plugin) return { granted: false, allFilesGranted: false, overlayGranted: false };
   try {
-    return await plugin.checkPermissions();
+    const res = await plugin.checkPermissions();
+    return {
+      granted: Boolean(res?.granted),
+      allFilesGranted: Boolean(res?.allFilesGranted),
+      overlayGranted: Boolean(res?.overlayGranted),
+    };
   } catch {
-    return { granted: false, allFilesGranted: false };
+    return { granted: false, allFilesGranted: false, overlayGranted: false };
   }
 }
 
 export async function requestNativeStorageAccess(
   openAllFilesSettings = true
-): Promise<{ granted: boolean; allFilesGranted: boolean }> {
+): Promise<NativePermissionStatus> {
   const plugin = getNativeStoragePlugin();
-  if (!plugin) return { granted: false, allFilesGranted: false };
+  if (!plugin) return { granted: false, allFilesGranted: false, overlayGranted: false };
   try {
-    return await plugin.requestAllStoragePermissions({ openAllFilesSettings });
+    const res = await plugin.requestAllStoragePermissions({ openAllFilesSettings });
+    return {
+      granted: Boolean(res?.granted),
+      allFilesGranted: Boolean(res?.allFilesGranted),
+      overlayGranted: Boolean(res?.overlayGranted),
+    };
   } catch {
-    return { granted: false, allFilesGranted: false };
+    return { granted: false, allFilesGranted: false, overlayGranted: false };
   }
 }
 
-export async function scanNativeInternalStorage(): Promise<{
+export async function requestNativeOverlayPermission(): Promise<boolean> {
+  const plugin = getNativeStoragePlugin();
+  if (!plugin?.requestOverlayPermission) return false;
+  try {
+    const res = await plugin.requestOverlayPermission();
+    return Boolean(res?.overlayGranted);
+  } catch {
+    return false;
+  }
+}
+
+export async function getNativeAudioMetadata(
+  absolutePath: string
+): Promise<NativeAudioMetadata | null> {
+  const plugin = getNativeStoragePlugin();
+  if (!plugin?.getAudioMetadata || !absolutePath) return null;
+  try {
+    return await plugin.getAudioMetadata({ absolutePath });
+  } catch {
+    return null;
+  }
+}
+
+export async function getNativeVideoMetadata(
+  absolutePath: string
+): Promise<NativeVideoMetadata | null> {
+  const plugin = getNativeStoragePlugin();
+  if (!plugin?.getVideoMetadata || !absolutePath) return null;
+  try {
+    return await plugin.getVideoMetadata({ absolutePath });
+  } catch {
+    return null;
+  }
+}
+
+export async function dataUrlToBlob(dataUrl: string): Promise<Blob | undefined> {
+  try {
+    const res = await fetch(dataUrl);
+    if (!res.ok) return undefined;
+    return await res.blob();
+  } catch {
+    return undefined;
+  }
+}
+
+export async function scanNativeInternalStorage(options?: {
+  includeVideos?: boolean;
+}): Promise<{
   entries: DeviceFileEntry[];
   folders: string[];
   rootName: string;
 } | null> {
   const plugin = getNativeStoragePlugin();
   if (!plugin) return null;
+  const includeVideos = Boolean(options?.includeVideos);
   try {
-    const res = await plugin.scanInternalStorage();
+    const res = await plugin.scanInternalStorage({ includeVideos });
     const entries: DeviceFileEntry[] = res.files
       .map((f) => ({
         id: `native:${f.relativePath}`,
@@ -98,6 +178,7 @@ export async function scanNativeInternalStorage(): Promise<{
         nativePath: f.absolutePath,
         nativeUrl: Capacitor.convertFileSrc(f.absolutePath),
       }))
+      .filter((e) => includeVideos || e.category !== 'video')
       .sort((a, b) => {
         const fCmp = compareFolderPaths(a.folderPath, b.folderPath);
         if (fCmp !== 0) return fCmp;

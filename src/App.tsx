@@ -32,6 +32,7 @@ import {
   DEFAULT_PERMISSIONS,
   DEFAULT_WALLPAPER_CONFIG,
   StoredTrackRecord,
+  clearAllUploadedLibraryData,
   deleteFallbackFile,
   deletePdfState,
   deletePlaylist as dbDeletePlaylist,
@@ -41,6 +42,7 @@ import {
   loadActivePdfTheme,
   loadActiveVoiceReaderId,
   loadAllTrackRecords,
+  loadCachedLibrarySnapshot,
   loadCustomVoiceReaders,
   loadFallbackFiles,
   loadGestureLockSettings,
@@ -56,6 +58,7 @@ import {
   requestPersistentStorage,
   saveActivePdfTheme,
   saveActiveVoiceReaderId,
+  saveCachedLibrarySnapshot,
   saveCustomVoiceReaders,
   saveTtsServerUrl,
   saveFallbackFilesBatch,
@@ -79,6 +82,7 @@ import {
 } from './lib/gestureSecurity';
 import { DEFAULT_AI_VOICE_READERS } from './lib/voiceReaders';
 import {
+  categorizeFile,
   createSubfolderInHandle,
   deleteEntryFromHandle,
   fallbackRecordsToEntries,
@@ -98,12 +102,17 @@ import {
 import {
   checkNativeStoragePermissions,
   createNativeFolder,
+  dataUrlToBlob,
   deleteNativeFile,
+  getNativeAudioMetadata,
+  getNativeVideoMetadata,
   isNativeAndroidStorageAvailable,
   renameNativeFile,
+  requestNativeOverlayPermission,
   requestNativeStorageAccess,
   scanNativeInternalStorage,
 } from './lib/nativeStorage';
+import { extractVideoThumbnailAndMeta } from './lib/videoThumbnail';
 import { parseAudioFileTags } from './lib/id3';
 import { compareFolderPaths, compareNatural } from './lib/sorting';
 import { DEFAULT_PDF_THEME, PDF_THEME_PRESETS, generatePdfThumbnail } from './lib/pdfEngine';
@@ -122,6 +131,8 @@ import { PWAInstallButton } from './components/PWAInstallButton';
 import {
   blobToLockScreenDataUrl,
   clearAndroidMediaNotification,
+  getCachedLockScreenArtworkDataUrl,
+  setNativeFloatingOverlay,
   subscribeNativeMediaActions,
   syncAndroidMediaNotification,
   updateAndroidMediaPosition,
@@ -196,6 +207,7 @@ export default function App() {
   const lastProgressSavedAtRef = useRef<number>(0);
   const preservedOriginalDatesRef = useRef<Record<string, number>>({});
   const pendingNativeScanRef = useRef(false);
+  const pendingOverlayRequestRef = useRef(false);
   const [nativeStorageConnected, setNativeStorageConnected] = useState(false);
   const [metaRescanTick, setMetaRescanTick] = useState(0);
 
@@ -692,6 +704,19 @@ export default function App() {
     return map;
   }, [audioEntries, trackRecords, coverUrls]);
 
+  // Build TrackMetadata map for uploaded/saved videos (cover thumbnail, resolution, duration)
+  const videoMetaMap = useMemo(() => {
+    const map: Record<string, TrackMetadata> = {};
+    for (const entry of videoEntries) {
+      const rec = trackRecords[entry.id];
+      const baseTitle = entry.name.replace(/\.[^.]+$/, '');
+      const meta = trackMetadataFromRecord(entry.id, baseTitle, rec, entry.lastModified);
+      if (coverUrls[entry.id]) meta.coverUrl = coverUrls[entry.id];
+      map[entry.id] = meta;
+    }
+    return map;
+  }, [videoEntries, trackRecords, coverUrls]);
+
   const activeWallpaper = useMemo(
     () => wallpapers.find((w) => w.id === wallpaperConfig.activeWallpaperId) || null,
     [wallpapers, wallpaperConfig.activeWallpaperId]
@@ -769,13 +794,11 @@ export default function App() {
     const match = audioEntries.find((e) => e.id === targetId);
     if (!match) return;
     restoredTrackIdRef.current = null;
-    void resolveEntryFile(match).then((file) => {
-      if (!file || currentTrackIdRef.current) return;
+
+    const applyRestoredSrc = (srcUrl: string) => {
+      if (currentTrackIdRef.current) return;
       if (!audioRef.current) audioRef.current = new Audio();
       const audio = audioRef.current;
-      if (currentObjectUrlRef.current) URL.revokeObjectURL(currentObjectUrlRef.current);
-      const url = URL.createObjectURL(file);
-      currentObjectUrlRef.current = url;
       const rec = trackRecordsRef.current[match.id];
       const knownDur = rec?.duration || 0;
       const savedPos =
@@ -783,23 +806,60 @@ export default function App() {
           ? rec!.resumePositionSec!
           : 0;
       pendingSeekRef.current = savedPos > 0 ? savedPos : null;
-      audio.src = url;
+      audio.src = srcUrl;
       audio.volume = volume;
       audio.playbackRate = isAudiobookDuration(knownDur) ? audiobookSpeed : 1;
       setCurrentTrackId(match.id);
       setIsPlaying(false);
       if (knownDur > 0) setDuration(knownDur);
       if (savedPos > 0) setCurrentTime(savedPos);
+    };
+
+    if (match.nativeUrl) {
+      applyRestoredSrc(match.nativeUrl);
+      return;
+    }
+    if (match.file) {
+      const url = URL.createObjectURL(match.file);
+      if (currentObjectUrlRef.current) URL.revokeObjectURL(currentObjectUrlRef.current);
+      currentObjectUrlRef.current = url;
+      applyRestoredSrc(url);
+      return;
+    }
+    void resolveEntryFile(match).then((file) => {
+      if (!file || currentTrackIdRef.current) return;
+      if (currentObjectUrlRef.current) URL.revokeObjectURL(currentObjectUrlRef.current);
+      const url = URL.createObjectURL(file);
+      currentObjectUrlRef.current = url;
+      applyRestoredSrc(url);
     });
   }, [audioEntries, currentTrackId, volume, audiobookSpeed]);
 
-  // Initial Hydrate from IndexedDB
+  // Initial Hydrate from IndexedDB — instant render from saved content & snapshot, then quiet delta scan
   useEffect(() => {
     let cancelled = false;
     void requestPersistentStorage();
 
     const safeLoad = <T,>(fn: () => Promise<T>, fallback: T): Promise<T> =>
       fn().catch(() => fallback);
+
+    const mergeAndSortEntries = (
+      primary: DeviceFileEntry[],
+      fallbackEntries: DeviceFileEntry[]
+    ): DeviceFileEntry[] => {
+      const combinedMap = new Map<string, DeviceFileEntry>();
+      for (const e of primary) {
+        if (e.category !== 'video') combinedMap.set(e.id, e);
+      }
+      for (const e of fallbackEntries) {
+        if (!combinedMap.has(e.id)) combinedMap.set(e.id, e);
+      }
+      return Array.from(combinedMap.values()).sort((a, b) => {
+        const fCmp = compareFolderPaths(a.folderPath, b.folderPath);
+        if (fCmp !== 0) return fCmp;
+        return compareNatural(a.name, b.name);
+      });
+    };
 
     void (async () => {
       const [
@@ -816,6 +876,7 @@ export default function App() {
         activeReaderId,
         savedHandle,
         fallbackFiles,
+        cachedSnapshot,
         gestureCfg,
         savedTtsUrl,
       ] = await Promise.all([
@@ -832,11 +893,13 @@ export default function App() {
         safeLoad(loadActiveVoiceReaderId, 'builtin:kore-audiobook'),
         safeLoad(loadRootDirectoryHandle, null),
         safeLoad(loadFallbackFiles, []),
+        safeLoad(loadCachedLibrarySnapshot, null),
         safeLoad(loadGestureLockSettings, DEFAULT_GESTURE_LOCK_SETTINGS),
         safeLoad(loadTtsServerUrl, ''),
       ]);
 
       if (cancelled) return;
+      trackRecordsRef.current = records;
       setPermissions(perms);
       setTrackRecords(records);
       setPlaylists(pls);
@@ -851,34 +914,80 @@ export default function App() {
       setGestureLockSettings(gestureCfg);
       setTtsServerUrl(savedTtsUrl);
 
-      let hydratedFromFs = false;
       const fallbackConverted =
         fallbackFiles.length > 0 ? fallbackRecordsToEntries(fallbackFiles) : null;
+      const fallbackEntryList = fallbackConverted?.entries || [];
+      const fallbackFolderList = fallbackConverted?.folders || [];
 
+      // 1. Instant hydration from cached snapshot + saved uploads (<30ms — never re-uploads on launch)
+      const cachedEntries = (cachedSnapshot?.entries || []).filter((e) => e.category !== 'video');
+      const cachedFolders = cachedSnapshot?.folders || [];
+      if (cachedEntries.length > 0 || fallbackEntryList.length > 0) {
+        const instantEntries = mergeAndSortEntries(cachedEntries, fallbackEntryList);
+        const instantFolders = Array.from(
+          new Set([...cachedFolders, ...fallbackFolderList])
+        ).sort(compareFolderPaths);
+        setEntries(instantEntries);
+        setFolders(instantFolders);
+        if (cachedSnapshot?.source === 'native' && cachedEntries.length > 0) {
+          setNativeStorageConnected(true);
+        }
+      }
+
+      // 2. Quiet background delta sync on Android Internal Storage (songs only — never auto-uploads videos)
+      let hydratedFromFs = false;
       if (isNativeAndroidStorageAvailable()) {
         const permStatus = await checkNativeStoragePermissions();
+        if (cancelled) return;
+
+        const effectiveOverlay = Boolean(perms.displayOverOtherApps && permStatus.overlayGranted);
+        if (
+          permStatus.allFilesGranted !== perms.allFilesAccess ||
+          permStatus.granted !== perms.musicAndAudio ||
+          effectiveOverlay !== perms.displayOverOtherApps
+        ) {
+          const syncedPerms: PermissionState = {
+            ...perms,
+            musicAndAudio: permStatus.granted || perms.musicAndAudio,
+            allFilesAccess: permStatus.allFilesGranted || perms.allFilesAccess,
+            displayOverOtherApps: effectiveOverlay,
+          };
+          setPermissions(syncedPerms);
+          void savePermissions(syncedPerms);
+        }
+        void setNativeFloatingOverlay(effectiveOverlay);
+
         if (permStatus.granted || permStatus.allFilesGranted) {
-          const nativeScan = await scanNativeInternalStorage();
+          setNativeStorageConnected(true);
+          if (cachedEntries.length > 0) {
+            await new Promise((r) => setTimeout(r, 1400));
+            if (cancelled) return;
+          }
+          const nativeScan = await scanNativeInternalStorage({ includeVideos: false });
           if (!cancelled && nativeScan) {
-            const combinedMap = new Map<string, DeviceFileEntry>();
-            for (const e of nativeScan.entries) combinedMap.set(e.id, e);
-            if (fallbackConverted) {
-              for (const e of fallbackConverted.entries) {
-                if (!combinedMap.has(e.id)) combinedMap.set(e.id, e);
-              }
-            }
-            const combined = Array.from(combinedMap.values()).sort((a, b) => {
-              const fCmp = compareFolderPaths(a.folderPath, b.folderPath);
-              if (fCmp !== 0) return fCmp;
-              return compareNatural(a.name, b.name);
-            });
+            const combined = mergeAndSortEntries(nativeScan.entries, fallbackEntryList);
             const combinedFolders = Array.from(
-              new Set([...nativeScan.folders, ...(fallbackConverted?.folders || [])])
+              new Set([...nativeScan.folders, ...fallbackFolderList])
             ).sort(compareFolderPaths);
-            setEntries(combined);
-            setFolders(combinedFolders);
-            setNativeStorageConnected(true);
+            const nextSig = combined.map((e) => `${e.id}:${e.size}:${e.lastModified}`).join('|');
+            const nextFolderSig = combinedFolders.join('|');
+            let changed = false;
+            setEntries((prev) => {
+              const prevSig = prev.map((e) => `${e.id}:${e.size}:${e.lastModified}`).join('|');
+              if (prevSig === nextSig) return prev;
+              changed = true;
+              return combined;
+            });
+            setFolders((prev) => (prev.join('|') === nextFolderSig ? prev : combinedFolders));
             hydratedFromFs = true;
+            if (changed || cachedEntries.length === 0) {
+              void saveCachedLibrarySnapshot(
+                nativeScan.entries,
+                nativeScan.folders,
+                'native',
+                nativeScan.rootName
+              );
+            }
           }
         }
       }
@@ -894,25 +1003,19 @@ export default function App() {
           if (readPerm === 'granted') {
             const scanned = await scanDirectoryHandle(savedHandle);
             if (!cancelled) {
-              const combinedMap = new Map<string, DeviceFileEntry>();
-              for (const e of scanned.entries) combinedMap.set(e.id, e);
-              if (fallbackConverted) {
-                for (const e of fallbackConverted.entries) {
-                  if (!combinedMap.has(e.id)) combinedMap.set(e.id, e);
-                }
-              }
-              const combined = Array.from(combinedMap.values()).sort((a, b) => {
-                const fCmp = compareFolderPaths(a.folderPath, b.folderPath);
-                if (fCmp !== 0) return fCmp;
-                return compareNatural(a.name, b.name);
-              });
+              const nonVideoScanned = scanned.entries.filter((e) => e.category !== 'video');
+              const combined = mergeAndSortEntries(nonVideoScanned, fallbackEntryList);
               const combinedFolders = Array.from(
-                new Set([...scanned.folders, ...(fallbackConverted?.folders || [])])
+                new Set([...scanned.folders, ...fallbackFolderList])
               ).sort(compareFolderPaths);
-              setEntries(combined);
+              setEntries((prev) => {
+                const prevSig = prev.map((e) => `${e.id}:${e.size}:${e.lastModified}`).join('|');
+                const nextSig = combined.map((e) => `${e.id}:${e.size}:${e.lastModified}`).join('|');
+                return prevSig === nextSig ? prev : combined;
+              });
               setFolders(combinedFolders);
               setNeedsReconnect(false);
-              hydratedFromFs = true;
+              void saveCachedLibrarySnapshot(nonVideoScanned, scanned.folders, 'fs', savedHandle.name);
             }
           } else {
             setNeedsReconnect(true);
@@ -920,11 +1023,6 @@ export default function App() {
         } catch {
           setNeedsReconnect(true);
         }
-      }
-
-      if (!hydratedFromFs && fallbackConverted && !cancelled) {
-        setEntries(fallbackConverted.entries);
-        setFolders(fallbackConverted.folders);
       }
     })();
 
@@ -934,7 +1032,7 @@ export default function App() {
   }, []);
 
   // Background lazy metadata/cover art extraction for ALL audio + thumbnails for PDFs
-  // Uses refs instead of putting trackRecords/pdfStates in deps so saving a track never cancels remaining tracks!
+  // Uses native Android MediaMetadataRetriever when available so zero multi-MB blobs clog launch
   const scannedMetaIdsRef = useRef<Set<string>>(new Set());
   useEffect(() => {
     let cancelled = false;
@@ -944,8 +1042,19 @@ export default function App() {
       const rec = trackRecordsRef.current[e.id];
       if (!rec) return true;
       if ((rec.metaParserVersion ?? 0) < CURRENT_META_PARSER_VERSION) return true;
+      if (metaRescanTick > 0 && (!rec.duration || rec.duration <= 0 || (!rec.hasCustomCover && !rec.coverBlob))) {
+        return true;
+      }
+      return false;
+    });
+
+    const unparsedVideos = videoEntries.filter((e) => {
+      if (scannedMetaIdsRef.current.has(e.id)) return false;
+      const rec = trackRecordsRef.current[e.id];
+      if (!rec) return true;
+      if (!rec.coverBlob && !rec.hasCustomCover) return true;
       if (!rec.duration || rec.duration <= 0) return true;
-      if (!rec.hasCustomCover && !rec.coverBlob) return true;
+      if (!rec.videoWidth || !rec.videoHeight) return true;
       return false;
     });
 
@@ -953,7 +1062,9 @@ export default function App() {
       (e) => !scannedMetaIdsRef.current.has(e.id) && !pdfStatesRef.current[e.id]?.thumbnailUrl
     );
 
-    if (unparsedAudio.length === 0 && unparsedPdfs.length === 0) return;
+    if (unparsedAudio.length === 0 && unparsedVideos.length === 0 && unparsedPdfs.length === 0) {
+      return;
+    }
 
     const imagesByFolder = new Map<string, DeviceFileEntry[]>();
     for (const img of imageEntries) {
@@ -963,8 +1074,93 @@ export default function App() {
     }
 
     void (async () => {
-      // Process unparsed audio tracks in small gentle batches with frame yields to avoid UI lag
-      const BATCH_SIZE = 2;
+      // Yield 350ms after mount/scan so first paint & taps stay instant
+      await new Promise((r) => setTimeout(r, 350));
+      if (cancelled) return;
+
+      const BATCH_SIZE = 3;
+      const useNativeRetriever = isNativeAndroidStorageAvailable();
+
+      // Extract cover frames, pixel dimensions, and duration for uploaded videos
+      for (let i = 0; i < unparsedVideos.length; i += 2) {
+        if (cancelled) return;
+        const vBatch = unparsedVideos.slice(i, i + 2);
+        const vBatchUpdates: Record<string, StoredTrackRecord> = {};
+
+        await Promise.all(
+          vBatch.map(async (vidEntry) => {
+            if (cancelled) return;
+            const existing = trackRecordsRef.current[vidEntry.id];
+            let dur = existing?.duration || 0;
+            let vw = existing?.videoWidth || 0;
+            let vh = existing?.videoHeight || 0;
+            let coverBlob = existing?.coverBlob;
+
+            if (vidEntry.nativePath && useNativeRetriever) {
+              const nativeVid = await getNativeVideoMetadata(vidEntry.nativePath);
+              if (cancelled) return;
+              if (nativeVid) {
+                if (nativeVid.durationSec && nativeVid.durationSec > 0) dur = nativeVid.durationSec;
+                if (nativeVid.videoWidth && nativeVid.videoWidth > 0) vw = nativeVid.videoWidth;
+                if (nativeVid.videoHeight && nativeVid.videoHeight > 0) vh = nativeVid.videoHeight;
+                if (!existing?.hasCustomCover && nativeVid.artworkDataUrl) {
+                  coverBlob = await dataUrlToBlob(nativeVid.artworkDataUrl);
+                }
+              }
+            }
+
+            if (cancelled) return;
+            if (!coverBlob || dur <= 0 || vw <= 0 || vh <= 0) {
+              const extracted = await extractVideoThumbnailAndMeta(vidEntry);
+              if (cancelled) return;
+              if (extracted) {
+                if (extracted.duration > 0) dur = extracted.duration;
+                if (extracted.videoWidth > 0) vw = extracted.videoWidth;
+                if (extracted.videoHeight > 0) vh = extracted.videoHeight;
+                if (!coverBlob && !existing?.hasCustomCover && extracted.coverBlob) {
+                  coverBlob = extracted.coverBlob;
+                }
+              }
+            }
+
+            if (cancelled) return;
+            const updated: StoredTrackRecord = {
+              ...existing,
+              id: vidEntry.id,
+              title: existing?.title || vidEntry.name.replace(/\.[^.]+$/, ''),
+              artist: existing?.artist || '',
+              album: existing?.album || vidEntry.folderPath.split('/').pop() || '',
+              duration: dur,
+              videoWidth: vw > 0 ? vw : existing?.videoWidth,
+              videoHeight: vh > 0 ? vh : existing?.videoHeight,
+              coverBlob: existing?.hasCustomCover ? existing.coverBlob : coverBlob,
+              hasCustomCover: existing?.hasCustomCover || false,
+              playCount: existing?.playCount || 0,
+              lastPlayedAt: existing?.lastPlayedAt || 0,
+              addedAt: existing?.addedAt || vidEntry.lastModified || Date.now(),
+              originalFileDate: existing?.originalFileDate || vidEntry.lastModified || Date.now(),
+              metaParserVersion: CURRENT_META_PARSER_VERSION,
+              isFavorite: existing?.isFavorite || false,
+              resumePositionSec: existing?.resumePositionSec || 0,
+              completed: existing?.completed || false,
+              bookmarks: existing?.bookmarks,
+            };
+
+            await saveTrackRecord(updated);
+            if (!cancelled) {
+              scannedMetaIdsRef.current.add(vidEntry.id);
+              vBatchUpdates[vidEntry.id] = updated;
+            }
+          })
+        );
+
+        if (!cancelled && Object.keys(vBatchUpdates).length > 0) {
+          trackRecordsRef.current = { ...trackRecordsRef.current, ...vBatchUpdates };
+          setTrackRecords((prev) => ({ ...prev, ...vBatchUpdates }));
+        }
+        await new Promise((r) => setTimeout(r, 20));
+      }
+
       for (let i = 0; i < unparsedAudio.length; i += BATCH_SIZE) {
         if (cancelled) return;
         const batch = unparsedAudio.slice(i, i + BATCH_SIZE);
@@ -973,22 +1169,56 @@ export default function App() {
         await Promise.all(
           batch.map(async (entry) => {
             if (cancelled) return;
-            const file = await resolveEntryFile(entry);
-            if (!file || cancelled) return;
-
             const existing = trackRecordsRef.current[entry.id];
-            const needDur = !existing?.duration || existing.duration <= 0;
-            const [parsed, probedDur] = await Promise.all([
-              parseAudioFileTags(file),
-              needDur ? probeAudioDuration(file) : Promise.resolve(existing.duration || 0),
-            ]);
-            if (cancelled) return;
 
+            let parsedTitle: string | undefined;
+            let parsedArtist: string | undefined;
+            let parsedAlbum: string | undefined;
+            let parsedGenre: string | undefined;
+            let parsedYear: number | undefined;
+            let parsedCoverBlob: Blob | undefined;
+            let probedDur = existing?.duration || 0;
+
+            if (entry.nativePath && useNativeRetriever) {
+              const nativeMeta = await getNativeAudioMetadata(entry.nativePath);
+              if (cancelled) return;
+              if (nativeMeta) {
+                parsedTitle = nativeMeta.title;
+                parsedArtist = nativeMeta.artist;
+                parsedAlbum = nativeMeta.album;
+                parsedGenre = nativeMeta.genre;
+                parsedYear = nativeMeta.year;
+                if (nativeMeta.durationSec && nativeMeta.durationSec > 0) {
+                  probedDur = nativeMeta.durationSec;
+                }
+                if (!existing?.hasCustomCover && nativeMeta.artworkDataUrl) {
+                  parsedCoverBlob = await dataUrlToBlob(nativeMeta.artworkDataUrl);
+                }
+              }
+            } else {
+              const file = await resolveEntryFile(entry);
+              if (!file || cancelled) return;
+              const needDur = !existing?.duration || existing.duration <= 0;
+              const [parsed, dur] = await Promise.all([
+                parseAudioFileTags(file),
+                needDur ? probeAudioDuration(file) : Promise.resolve(existing.duration || 0),
+              ]);
+              if (cancelled) return;
+              parsedTitle = parsed.title;
+              parsedArtist = parsed.artist;
+              parsedAlbum = parsed.album;
+              parsedGenre = parsed.genre;
+              parsedYear = parsed.year;
+              parsedCoverBlob = parsed.coverBlob;
+              if (dur > 0) probedDur = dur;
+            }
+
+            if (cancelled) return;
             const finalDuration = probedDur > 0 ? probedDur : existing?.duration || 0;
 
             let coverBlob = existing?.hasCustomCover
               ? existing.coverBlob
-              : parsed.coverBlob || existing?.coverBlob;
+              : parsedCoverBlob || existing?.coverBlob;
 
             // Secondary fallback: cover.jpg / folder.jpg in same directory if track itself has no embedded art
             if (!coverBlob && !existing?.hasCustomCover) {
@@ -1012,7 +1242,6 @@ export default function App() {
                     ? entry.lastModified
                     : existing?.addedAt || Date.now();
 
-            // Keep song's real filesystem date instead of artificial import Date.now()
             const restoredAddedAt =
               preservedUploadDate && preservedUploadDate > 0
                 ? preservedUploadDate
@@ -1026,18 +1255,18 @@ export default function App() {
             const updated: StoredTrackRecord = {
               ...existing,
               id: entry.id,
-              title: existing?.title || parsed.title || entry.name.replace(/\.[^.]+$/, ''),
+              title: existing?.title || parsedTitle || entry.name.replace(/\.[^.]+$/, ''),
               artist:
                 existing?.artist && existing.artist !== '<unknown>'
                   ? existing.artist
-                  : parsed.artist || '<unknown>',
+                  : parsedArtist || '<unknown>',
               album:
                 existing?.album ||
-                parsed.album ||
+                parsedAlbum ||
                 entry.folderPath.split('/').pop() ||
                 '',
-              genre: existing?.genre ? existing.genre : parsed.genre || '',
-              year: existing?.year ?? parsed.year,
+              genre: existing?.genre ? existing.genre : parsedGenre || '',
+              year: existing?.year ?? parsedYear,
               duration: finalDuration,
               coverBlob,
               hasCustomCover: existing?.hasCustomCover || false,
@@ -1064,7 +1293,7 @@ export default function App() {
           trackRecordsRef.current = { ...trackRecordsRef.current, ...batchUpdates };
           setTrackRecords((prev) => ({ ...prev, ...batchUpdates }));
         }
-        await new Promise((r) => setTimeout(r, 28));
+        await new Promise((r) => setTimeout(r, 20));
       }
 
       for (const pdfEntry of unparsedPdfs) {
@@ -1099,7 +1328,7 @@ export default function App() {
     return () => {
       cancelled = true;
     };
-  }, [audioEntries, pdfEntries, imageEntries, metaRescanTick]);
+  }, [audioEntries, videoEntries, pdfEntries, imageEntries, metaRescanTick]);
 
   // Purge deleted files simultaneously across player, queues, playlists, PDFs, and IndexedDB
   const purgeDeletedIds = useCallback((deletedIds: string[]) => {
@@ -1193,7 +1422,7 @@ export default function App() {
         syncInFlightRef.current = true;
         setSyncing(true);
         try {
-          const nativeScan = await scanNativeInternalStorage();
+          const nativeScan = await scanNativeInternalStorage({ includeVideos: false });
           if (nativeScan) {
             const prevEntries = entriesRef.current;
             const localEntries = prevEntries.filter((e) => !e.id.startsWith('native:'));
@@ -1210,6 +1439,12 @@ export default function App() {
             setEntries(merged);
             setFolders(
               Array.from(new Set([...nativeScan.folders, ...localFolders])).sort(compareFolderPaths)
+            );
+            void saveCachedLibrarySnapshot(
+              nativeScan.entries,
+              nativeScan.folders,
+              'native',
+              nativeScan.rootName
             );
             if (removedIds.length > 0) {
               purgeDeletedIds(removedIds);
@@ -1228,6 +1463,8 @@ export default function App() {
       setSyncing(true);
       try {
         const scanned = await scanDirectoryHandle(target);
+        // Never auto-upload videos during folder scans; keep manually uploaded local videos intact
+        const nonVideoScannedEntries = scanned.entries.filter((e) => e.category !== 'video');
         const isSameRoot = lastScannedHandleRef.current === target;
         lastScannedHandleRef.current = target;
 
@@ -1235,17 +1472,19 @@ export default function App() {
         const prevFsEntries = prevEntries.filter((e) => e.id.startsWith('fs:'));
         const prevFsIds = new Set(prevFsEntries.map((e) => e.id));
         const localEntries = prevEntries.filter((e) => !e.id.startsWith('fs:'));
-        const nextIds = new Set(scanned.entries.map((e) => e.id));
+        const nextIds = new Set(nonVideoScannedEntries.map((e) => e.id));
 
         const removedFsEntries = isSameRoot
           ? prevFsEntries.filter((e) => !nextIds.has(e.id))
           : [];
         const addedFsEntries = isSameRoot
-          ? scanned.entries.filter((e) => !prevFsIds.has(e.id))
+          ? nonVideoScannedEntries.filter((e) => !prevFsIds.has(e.id))
           : [];
 
         const mergedEntries =
-          localEntries.length > 0 ? [...scanned.entries, ...localEntries] : scanned.entries;
+          localEntries.length > 0
+            ? [...nonVideoScannedEntries, ...localEntries]
+            : nonVideoScannedEntries;
         const localFolders = localEntries.map((e) => e.folderPath).filter(Boolean);
 
         setEntries((prev) => {
@@ -1259,6 +1498,12 @@ export default function App() {
           Array.from(new Set([...scanned.folders, ...localFolders])).sort(compareFolderPaths)
         );
         setNeedsReconnect(false);
+        void saveCachedLibrarySnapshot(
+          nonVideoScannedEntries,
+          scanned.folders,
+          'fs',
+          target.name
+        );
 
         if (addedFsEntries.length > 0) {
           const now = Date.now();
@@ -1382,7 +1627,7 @@ export default function App() {
             pendingNativeScanRef.current = true;
             permRes = await requestNativeStorageAccess(true);
           }
-          const nativeScan = await scanNativeInternalStorage();
+          const nativeScan = await scanNativeInternalStorage({ includeVideos: false });
           if (nativeScan && (nativeScan.entries.length > 0 || permRes.granted || permRes.allFilesGranted)) {
             const localEntries = entriesRef.current.filter((e) => !e.id.startsWith('native:'));
             const combined = [...nativeScan.entries, ...localEntries].sort((a, b) => {
@@ -1400,14 +1645,24 @@ export default function App() {
             setFolders(combinedFolders);
             setNativeStorageConnected(true);
             pendingNativeScanRef.current = false;
-            const nextPerms: PermissionState = {
-              musicAndAudio: true,
-              photosAndVideos: true,
-              allFilesAccess: true,
-              realTimeSyncEnabled: true,
-            };
-            setPermissions(nextPerms);
-            await savePermissions(nextPerms);
+            void saveCachedLibrarySnapshot(
+              nativeScan.entries,
+              nativeScan.folders,
+              'native',
+              nativeScan.rootName
+            );
+            setPermissions((prevPerms) => {
+              const nextPerms: PermissionState = {
+                ...prevPerms,
+                musicAndAudio: true,
+                photosAndVideos: true,
+                allFilesAccess: true,
+                realTimeSyncEnabled: true,
+                displayOverOtherApps: Boolean(prevPerms.displayOverOtherApps && permRes.overlayGranted),
+              };
+              void savePermissions(nextPerms);
+              return nextPerms;
+            });
             const songCount = combined.filter((e) => e.category === 'audio').length;
             showToast(
               `Scanned ${songCount} song${songCount === 1 ? '' : 's'} across ${combinedFolders.length} folder${combinedFolders.length === 1 ? '' : 's'}`
@@ -1441,14 +1696,17 @@ export default function App() {
           });
           setRootHandle(dirHandle);
           await saveRootDirectoryHandle(dirHandle);
-          const nextPerms: PermissionState = {
-            musicAndAudio: true,
-            photosAndVideos: true,
-            allFilesAccess: true,
-            realTimeSyncEnabled: true,
-          };
-          setPermissions(nextPerms);
-          await savePermissions(nextPerms);
+          setPermissions((prevPerms) => {
+            const nextPerms: PermissionState = {
+              ...prevPerms,
+              musicAndAudio: true,
+              photosAndVideos: true,
+              allFilesAccess: true,
+              realTimeSyncEnabled: true,
+            };
+            void savePermissions(nextPerms);
+            return nextPerms;
+          });
           await syncLiveDirectory(dirHandle);
           const songCount = entriesRef.current.filter((e) => e.category === 'audio').length;
           showToast(
@@ -1470,37 +1728,69 @@ export default function App() {
     [rootHandle, syncLiveDirectory, showToast]
   );
 
-  // Auto-complete native internal storage scan as soon as user returns from Android permission prompt
+  // Auto-complete native internal storage & overlay permissions as soon as user returns from Android settings
   useEffect(() => {
     if (!isNativeAndroidStorageAvailable()) return;
     const onResume = () => {
       if (document.visibilityState === 'hidden') return;
-      if (pendingNativeScanRef.current || nativeStorageConnected) {
-        void (async () => {
-          const perm = await checkNativeStoragePermissions();
-          if (perm.granted || perm.allFilesGranted) {
-            pendingNativeScanRef.current = false;
-            const nativeScan = await scanNativeInternalStorage();
-            if (nativeScan) {
-              const localEntries = entriesRef.current.filter((e) => !e.id.startsWith('native:'));
-              const combined = [...nativeScan.entries, ...localEntries].sort((a, b) => {
-                const fCmp = compareFolderPaths(a.folderPath, b.folderPath);
-                if (fCmp !== 0) return fCmp;
-                return compareNatural(a.name, b.name);
-              });
-              const combinedFolders = Array.from(
-                new Set([
-                  ...nativeScan.folders,
-                  ...localEntries.map((e) => e.folderPath).filter(Boolean),
-                ])
-              ).sort(compareFolderPaths);
-              setEntries(combined);
-              setFolders(combinedFolders);
-              setNativeStorageConnected(true);
-            }
+      void (async () => {
+        const perm = await checkNativeStoragePermissions();
+        const justGrantedOverlay = pendingOverlayRequestRef.current && perm.overlayGranted;
+        if (justGrantedOverlay) {
+          pendingOverlayRequestRef.current = false;
+        }
+        setPermissions((prevPerms) => {
+          const nextOverlay = justGrantedOverlay
+            ? true
+            : Boolean(perm.overlayGranted && prevPerms.displayOverOtherApps);
+          const nextAllFiles = perm.allFilesGranted || prevPerms.allFilesAccess;
+          const nextMusic = perm.granted || prevPerms.musicAndAudio;
+          if (
+            prevPerms.allFilesAccess === nextAllFiles &&
+            prevPerms.musicAndAudio === nextMusic &&
+            prevPerms.displayOverOtherApps === nextOverlay
+          ) {
+            return prevPerms;
           }
-        })();
-      }
+          const updated: PermissionState = {
+            ...prevPerms,
+            musicAndAudio: nextMusic,
+            allFilesAccess: nextAllFiles,
+            displayOverOtherApps: nextOverlay,
+          };
+          void savePermissions(updated);
+          void setNativeFloatingOverlay(updated.displayOverOtherApps);
+          return updated;
+        });
+
+        if ((pendingNativeScanRef.current || nativeStorageConnected) && (perm.granted || perm.allFilesGranted)) {
+          pendingNativeScanRef.current = false;
+          const nativeScan = await scanNativeInternalStorage({ includeVideos: false });
+          if (nativeScan) {
+            const localEntries = entriesRef.current.filter((e) => !e.id.startsWith('native:'));
+            const combined = [...nativeScan.entries, ...localEntries].sort((a, b) => {
+              const fCmp = compareFolderPaths(a.folderPath, b.folderPath);
+              if (fCmp !== 0) return fCmp;
+              return compareNatural(a.name, b.name);
+            });
+            const combinedFolders = Array.from(
+              new Set([
+                ...nativeScan.folders,
+                ...localEntries.map((e) => e.folderPath).filter(Boolean),
+              ])
+            ).sort(compareFolderPaths);
+            setEntries(combined);
+            setFolders(combinedFolders);
+            setNativeStorageConnected(true);
+            void saveCachedLibrarySnapshot(
+              nativeScan.entries,
+              nativeScan.folders,
+              'native',
+              nativeScan.rootName
+            );
+          }
+        }
+      })();
     };
     window.addEventListener('focus', onResume);
     document.addEventListener('visibilitychange', onResume);
@@ -1515,7 +1805,7 @@ export default function App() {
     if (isNativeAndroidStorageAvailable()) {
       pendingNativeScanRef.current = true;
       const permRes = await requestNativeStorageAccess(true);
-      const nativeScan = await scanNativeInternalStorage();
+      const nativeScan = await scanNativeInternalStorage({ includeVideos: false });
       if (nativeScan && (nativeScan.entries.length > 0 || permRes.granted || permRes.allFilesGranted)) {
         pendingNativeScanRef.current = false;
         const localEntries = entriesRef.current.filter((e) => !e.id.startsWith('native:'));
@@ -1533,7 +1823,14 @@ export default function App() {
         setEntries(combined);
         setFolders(combinedFolders);
         setNativeStorageConnected(true);
+        void saveCachedLibrarySnapshot(
+          nativeScan.entries,
+          nativeScan.folders,
+          'native',
+          nativeScan.rootName
+        );
         const nextPerms: PermissionState = {
+          ...permissions,
           musicAndAudio: true,
           photosAndVideos: true,
           allFilesAccess: true,
@@ -1542,7 +1839,7 @@ export default function App() {
         setPermissions(nextPerms);
         await savePermissions(nextPerms);
         setPermissionsOpen(false);
-        showToast(`Connected Internal Storage (${nativeScan.entries.length} files)`);
+        showToast(`Connected Internal Storage (${nativeScan.entries.length} songs & files)`);
         return;
       }
       showToast('Allow storage permission in Android Settings, then return to auto-scan.');
@@ -1566,6 +1863,7 @@ export default function App() {
       setRootHandle(dirHandle);
       await saveRootDirectoryHandle(dirHandle);
       const nextPerms: PermissionState = {
+        ...permissions,
         musicAndAudio: true,
         photosAndVideos: true,
         allFilesAccess: true,
@@ -1673,16 +1971,19 @@ export default function App() {
     [showToast]
   );
 
-  // Mobile fallback folder picker (keeps all nested folders & internal folder order)
+  // Mobile fallback folder picker (scans songs/audiobooks/PDFs/art — skips phone videos)
   const handlePickFallbackDirectory = async (files: FileList) => {
     void requestPersistentStorage();
-    for (const f of Array.from(files)) {
+    const nonVideoFiles = Array.from(files).filter(
+      (f) => categorizeFile(f.name, f.type) !== 'video'
+    );
+    for (const f of nonVideoFiles) {
       if (f.lastModified > 0) {
         preservedOriginalDatesRef.current[f.name] = f.lastModified;
       }
     }
     const { entries: nextEntries, folders: nextFolders, fallbackRecords } =
-      await fileListToEntriesAsync(files);
+      await fileListToEntriesAsync(nonVideoFiles);
     await saveFallbackFilesBatch(fallbackRecords);
     setEntries((prev) => {
       const map = new Map(prev.map((p) => [p.id, p]));
@@ -1695,6 +1996,7 @@ export default function App() {
     });
     setFolders((prev) => Array.from(new Set([...prev, ...nextFolders])).sort(compareFolderPaths));
     const nextPerms: PermissionState = {
+      ...permissions,
       musicAndAudio: true,
       photosAndVideos: true,
       allFilesAccess: true,
@@ -1707,7 +2009,7 @@ export default function App() {
     showToast(
       audioCount > 0
         ? `Added ${audioCount} song(s) across ${nextFolders.length || 1} folder(s) — saved permanently`
-        : `Saved ${nextEntries.length} files with original dates`
+        : `Saved ${nextEntries.length} non-video files with original dates`
     );
     void inspectAndLevelUploadedAudio(nextEntries);
   };
@@ -1786,9 +2088,63 @@ export default function App() {
   };
 
   const handleTogglePermission = (key: keyof PermissionState) => {
-    const next = { ...permissions, [key]: !permissions[key] };
+    const nextVal = !permissions[key];
+    if (key === 'allFilesAccess' && nextVal && isNativeAndroidStorageAvailable()) {
+      void requestNativeStorageAccess(true);
+    }
+    const next = { ...permissions, [key]: nextVal };
     setPermissions(next);
     void savePermissions(next);
+  };
+
+  const handleToggleDisplayOverOtherApps = async () => {
+    if (isNativeAndroidStorageAvailable()) {
+      const status = await checkNativeStoragePermissions();
+      if (!status.overlayGranted) {
+        pendingOverlayRequestRef.current = true;
+        await requestNativeOverlayPermission();
+        showToast('Enable "Display over other apps" for Symphony No. 9 in Settings');
+        return;
+      }
+    }
+    const nextVal = !permissions.displayOverOtherApps;
+    const next = { ...permissions, displayOverOtherApps: nextVal };
+    setPermissions(next);
+    await savePermissions(next);
+    await setNativeFloatingOverlay(nextVal);
+    showToast(
+      nextVal ? 'Floating mini-player enabled over other apps' : 'Floating mini-player disabled'
+    );
+  };
+
+  const handleClearAllUploadedData = async () => {
+    if (audioRef.current) {
+      audioRef.current.pause();
+      audioRef.current.removeAttribute('src');
+      audioRef.current.load();
+    }
+    if (currentObjectUrlRef.current) {
+      URL.revokeObjectURL(currentObjectUrlRef.current);
+      currentObjectUrlRef.current = null;
+    }
+    setIsPlaying(false);
+    setCurrentTrackId(null);
+    setCurrentTime(0);
+    setDuration(0);
+    setQueueIds([]);
+    setEntries([]);
+    setFolders([]);
+    setTrackRecords({});
+    trackRecordsRef.current = {};
+    setPlaylists([]);
+    setPdfStates({});
+    setWallpapers([]);
+    setRootHandle(null);
+    setNativeStorageConnected(false);
+    scannedMetaIdsRef.current.clear();
+    void clearAndroidMediaNotification();
+    await clearAllUploadedLibraryData();
+    showToast('Deleted all uploaded songs, videos, PDFs, and cached library data');
   };
 
   const persistAudiobookProgress = useCallback(
@@ -1826,7 +2182,7 @@ export default function App() {
     []
   );
 
-  // Audio playback controls
+  // Audio playback controls — instant streaming playback & instant notification
   const playTrackById = useCallback(
     async (
       trackId: string,
@@ -1845,16 +2201,27 @@ export default function App() {
         persistAudiobookProgress(outgoingId, audioRef.current.currentTime || 0, outDur);
       }
 
-      const file = await resolveEntryFile(target);
-      if (!file) {
-        showToast('Unable to read audio file.');
-        return;
-      }
-
       if (queueListIds && queueListIds.length > 0) {
         setQueueIds(queueListIds);
       } else if (!queueIds.includes(trackId)) {
         setQueueIds((prev) => [...prev, trackId]);
+      }
+
+      let srcUrl: string | null = null;
+      let resolvedFileDirect: File | null = null;
+      if (target.nativeUrl) {
+        // Stream directly from Android storage URL in 0ms without downloading multi-MB blobs
+        srcUrl = target.nativeUrl;
+      } else if (target.file) {
+        resolvedFileDirect = target.file;
+        srcUrl = URL.createObjectURL(target.file);
+      } else {
+        resolvedFileDirect = await resolveEntryFile(target);
+        if (!resolvedFileDirect) {
+          showToast('Unable to read audio file.');
+          return;
+        }
+        srcUrl = URL.createObjectURL(resolvedFileDirect);
       }
 
       if (!audioRef.current) {
@@ -1863,9 +2230,11 @@ export default function App() {
       const audio = audioRef.current;
       if (currentObjectUrlRef.current) {
         URL.revokeObjectURL(currentObjectUrlRef.current);
+        currentObjectUrlRef.current = null;
       }
-      const url = URL.createObjectURL(file);
-      currentObjectUrlRef.current = url;
+      if (srcUrl.startsWith('blob:')) {
+        currentObjectUrlRef.current = srcUrl;
+      }
 
       const prev = trackRecordsRef.current[trackId];
       const knownDur = prev?.duration || 0;
@@ -1884,10 +2253,29 @@ export default function App() {
       }
       pendingSeekRef.current = resumeTarget;
 
-      audio.src = url;
+      audio.src = srcUrl;
       audio.volume = volume;
       audio.playbackRate = isAudiobookDuration(knownDur) ? audiobookSpeed : 1;
       setCurrentTrackId(trackId);
+      setDuration(knownDur > 0 ? knownDur : 0);
+      setCurrentTime(resumeTarget ?? 0);
+
+      // Immediately post notification right at click time (zero wait for async tag parsing)
+      const immediateTitle = prev?.title || target.name.replace(/\.[^.]+$/, '');
+      const immediateArtist = prev?.artist || '<unknown>';
+      const immediateAlbum = prev?.album || target.folderPath.split('/').pop() || '';
+      const cachedArt = getCachedLockScreenArtworkDataUrl(prev?.coverBlob);
+      void syncAndroidMediaNotification({
+        title: immediateTitle,
+        artist: immediateArtist,
+        album: immediateAlbum,
+        isPlaying: true,
+        isFavorite: Boolean(prev?.isFavorite),
+        durationSec: knownDur,
+        positionSec: resumeTarget ?? 0,
+        playbackRate: isAudiobookDuration(knownDur) ? audiobookSpeed : 1,
+        artworkDataUrl: cachedArt,
+      });
 
       try {
         await audio.play();
@@ -1901,47 +2289,77 @@ export default function App() {
         setIsPlaying(false);
       }
 
-      // Update play stats + immediately extract real album art & duration if not yet parsed
+      // Extract real album art & duration asynchronously without delaying audio or notification
       let resolvedCover = prev?.coverBlob;
       let resolvedTitle = prev?.title;
       let resolvedArtist = prev?.artist;
       let resolvedAlbum = prev?.album;
       let resolvedGenre = prev?.genre;
       let resolvedYear = prev?.year;
-      let resolvedDur = knownDur;
+      let resolvedDur =
+        knownDur > 0
+          ? knownDur
+          : Number.isFinite(audio.duration) && audio.duration > 0
+            ? audio.duration
+            : 0;
 
       if (!resolvedCover || !resolvedDur || resolvedDur <= 0) {
-        const [parsed, probed] = await Promise.all([
-          !resolvedCover ? parseAudioFileTags(file) : Promise.resolve({}),
-          !resolvedDur || resolvedDur <= 0 ? probeAudioDuration(file) : Promise.resolve(resolvedDur),
-        ]);
-        const pTags = parsed as {
-          title?: string;
-          artist?: string;
-          album?: string;
-          genre?: string;
-          year?: number;
-          coverBlob?: Blob;
-        };
-        if (!resolvedCover) {
-          resolvedCover = pTags.coverBlob;
-          if (!resolvedCover && !prev?.hasCustomCover) {
-            const folderImg = findFolderCoverEntry(
-              entriesRef.current.filter((e) => e.category === 'image' && e.folderPath === target.folderPath)
-            );
-            if (folderImg) {
-              resolvedCover = (await resolveEntryFile(folderImg)) || undefined;
+        if (target.nativePath && isNativeAndroidStorageAvailable()) {
+          const nativeMeta = await getNativeAudioMetadata(target.nativePath);
+          if (nativeMeta) {
+            if (!resolvedTitle && nativeMeta.title) resolvedTitle = nativeMeta.title;
+            if ((!resolvedArtist || resolvedArtist === '<unknown>') && nativeMeta.artist) {
+              resolvedArtist = nativeMeta.artist;
+            }
+            if (!resolvedAlbum && nativeMeta.album) resolvedAlbum = nativeMeta.album;
+            if (!resolvedGenre && nativeMeta.genre) resolvedGenre = nativeMeta.genre;
+            if (resolvedYear === undefined && nativeMeta.year !== undefined) {
+              resolvedYear = nativeMeta.year;
+            }
+            if (nativeMeta.durationSec && nativeMeta.durationSec > 0) {
+              resolvedDur = nativeMeta.durationSec;
+            }
+            if (!resolvedCover && !prev?.hasCustomCover && nativeMeta.artworkDataUrl) {
+              resolvedCover = await dataUrlToBlob(nativeMeta.artworkDataUrl);
             }
           }
+        } else {
+          const fileForTags = resolvedFileDirect || (await resolveEntryFile(target));
+          if (fileForTags) {
+            const [parsed, probed] = await Promise.all([
+              !resolvedCover ? parseAudioFileTags(fileForTags) : Promise.resolve({}),
+              !resolvedDur || resolvedDur <= 0
+                ? probeAudioDuration(fileForTags)
+                : Promise.resolve(resolvedDur),
+            ]);
+            const pTags = parsed as {
+              title?: string;
+              artist?: string;
+              album?: string;
+              genre?: string;
+              year?: number;
+              coverBlob?: Blob;
+            };
+            if (!resolvedCover) resolvedCover = pTags.coverBlob;
+            if (probed > 0) resolvedDur = probed;
+            if (!resolvedTitle && pTags.title) resolvedTitle = pTags.title;
+            if ((!resolvedArtist || resolvedArtist === '<unknown>') && pTags.artist) {
+              resolvedArtist = pTags.artist;
+            }
+            if (!resolvedAlbum && pTags.album) resolvedAlbum = pTags.album;
+            if (!resolvedGenre && pTags.genre) resolvedGenre = pTags.genre;
+            if (resolvedYear === undefined && pTags.year !== undefined) resolvedYear = pTags.year;
+          }
         }
-        if (probed > 0) resolvedDur = probed;
-        if (!resolvedTitle && pTags.title) resolvedTitle = pTags.title;
-        if ((!resolvedArtist || resolvedArtist === '<unknown>') && pTags.artist) {
-          resolvedArtist = pTags.artist;
+
+        if (!resolvedCover && !prev?.hasCustomCover) {
+          const folderImg = findFolderCoverEntry(
+            entriesRef.current.filter((e) => e.category === 'image' && e.folderPath === target.folderPath)
+          );
+          if (folderImg) {
+            resolvedCover = (await resolveEntryFile(folderImg)) || undefined;
+          }
         }
-        if (!resolvedAlbum && pTags.album) resolvedAlbum = pTags.album;
-        if (!resolvedGenre && pTags.genre) resolvedGenre = pTags.genre;
-        if (resolvedYear === undefined && pTags.year !== undefined) resolvedYear = pTags.year;
       }
 
       if (resolvedDur > 0 && currentTrackIdRef.current === trackId) {
@@ -2262,29 +2680,51 @@ export default function App() {
     }
 
     let cancelled = false;
-    const sync = async () => {
-      const dataUrl = activeCoverBlob ? await blobToLockScreenDataUrl(activeCoverBlob) : null;
-      if (cancelled) return;
-      const effectiveDur =
-        duration > 0
-          ? duration
-          : audioRef.current?.duration && Number.isFinite(audioRef.current.duration)
-            ? audioRef.current.duration
-            : activeRecordDuration;
-      await syncAndroidMediaNotification({
-        title: activeTrackTitle,
-        artist: activeTrackArtist,
-        album: activeTrackAlbum,
-        isPlaying,
-        isFavorite: activeTrackIsFavorite,
-        durationSec: effectiveDur,
-        positionSec: audioRef.current?.currentTime || 0,
-        playbackRate: isAudiobookDuration(effectiveDur) ? audiobookSpeed : 1,
-        artworkDataUrl: dataUrl,
-      });
-    };
+    const effectiveDur =
+      duration > 0
+        ? duration
+        : audioRef.current?.duration && Number.isFinite(audioRef.current.duration)
+          ? audioRef.current.duration
+          : activeRecordDuration;
 
-    void sync();
+    const cachedArt = getCachedLockScreenArtworkDataUrl(activeCoverBlob);
+    // Fire immediately with cached art (or null) so the notification never lags behind artwork decoding
+    void syncAndroidMediaNotification({
+      title: activeTrackTitle,
+      artist: activeTrackArtist,
+      album: activeTrackAlbum,
+      isPlaying,
+      isFavorite: activeTrackIsFavorite,
+      durationSec: effectiveDur,
+      positionSec: audioRef.current?.currentTime || 0,
+      playbackRate: isAudiobookDuration(effectiveDur) ? audiobookSpeed : 1,
+      artworkDataUrl: cachedArt,
+    });
+
+    if (activeCoverBlob && !cachedArt) {
+      void (async () => {
+        const dataUrl = await blobToLockScreenDataUrl(activeCoverBlob);
+        if (cancelled || !dataUrl) return;
+        const latestDur =
+          duration > 0
+            ? duration
+            : audioRef.current?.duration && Number.isFinite(audioRef.current.duration)
+              ? audioRef.current.duration
+              : activeRecordDuration;
+        await syncAndroidMediaNotification({
+          title: activeTrackTitle,
+          artist: activeTrackArtist,
+          album: activeTrackAlbum,
+          isPlaying,
+          isFavorite: activeTrackIsFavorite,
+          durationSec: latestDur,
+          positionSec: audioRef.current?.currentTime || 0,
+          playbackRate: isAudiobookDuration(latestDur) ? audiobookSpeed : 1,
+          artworkDataUrl: dataUrl,
+        });
+      })();
+    }
+
     return () => {
       cancelled = true;
     };
@@ -2476,13 +2916,14 @@ export default function App() {
   const handleUploadToFolder = async (folderPath: string, files: FileList) => {
     void requestPersistentStorage();
     const cleanTarget = folderPath && folderPath !== 'Internal Storage' ? folderPath : '';
-    // Capture each uploaded file's original filesystem modified timestamp before copying
-    for (const f of Array.from(files)) {
+    const fileArr = Array.from(files);
+    const hasVideoUpload = fileArr.some((f) => categorizeFile(f.name, f.type) === 'video');
+    for (const f of fileArr) {
       if (f.lastModified > 0) {
         preservedOriginalDatesRef.current[f.name] = f.lastModified;
       }
     }
-    if (rootHandle && !needsReconnect) {
+    if (rootHandle && !needsReconnect && !hasVideoUpload) {
       const count = await writeUploadedFilesToDirectory(rootHandle, cleanTarget, files);
       if (count > 0) {
         await syncLiveDirectory();
@@ -2490,7 +2931,7 @@ export default function App() {
         return;
       }
     }
-    // Fallback local store — materialize byte-backed Blobs & preserve folder hierarchy
+    // Save manually uploaded videos & local uploads permanently inside IndexedDB so they persist across launches
     const { entries: patchedEntries, folders: newFolders, fallbackRecords } =
       await fileListToEntriesAsync(files, cleanTarget);
     await saveFallbackFilesBatch(fallbackRecords);
@@ -2514,12 +2955,14 @@ export default function App() {
 
   const handleUploadAudioFromWorkspace = async (files: FileList, targetFolder?: string) => {
     const cleanTarget = targetFolder && targetFolder !== 'Internal Storage' ? targetFolder : '';
-    for (const f of Array.from(files)) {
+    const fileArr = Array.from(files);
+    const hasVideoUpload = fileArr.some((f) => categorizeFile(f.name, f.type) === 'video');
+    for (const f of fileArr) {
       if (f.lastModified > 0) {
         preservedOriginalDatesRef.current[f.name] = f.lastModified;
       }
     }
-    if (rootHandle && !needsReconnect) {
+    if (rootHandle && !needsReconnect && !hasVideoUpload) {
       const count = await writeUploadedFilesToDirectory(rootHandle, cleanTarget, files);
       if (count > 0) {
         await syncLiveDirectory();
@@ -2669,6 +3112,34 @@ export default function App() {
     } else {
       showToast(`Deleted "${entry.name}" from player`);
     }
+  };
+
+  const handleDeleteFiles = async (entriesToDelete: DeviceFileEntry[]) => {
+    if (entriesToDelete.length === 0) return;
+    if (entriesToDelete.length === 1) {
+      await handleDeleteFile(entriesToDelete[0]);
+      return;
+    }
+    let anyDeletedFromPhone = false;
+    const deletedIds: string[] = [];
+    for (const entry of entriesToDelete) {
+      let deletedFromPhone = false;
+      if (entry.handle && entry.parentHandle) {
+        deletedFromPhone = await deleteEntryFromHandle(entry);
+      } else if (entry.nativePath && isNativeAndroidStorageAvailable()) {
+        deletedFromPhone = await deleteNativeFile(entry.nativePath);
+      }
+      if (deletedFromPhone) anyDeletedFromPhone = true;
+      deletedIds.push(entry.id);
+    }
+    const deletedSet = new Set(deletedIds);
+    setEntries((prev) => prev.filter((e) => !deletedSet.has(e.id)));
+    purgeDeletedIds(deletedIds);
+    setReconciledDeletionsCount((c) => c + deletedIds.length);
+    if (anyDeletedFromPhone) {
+      await syncLiveDirectory();
+    }
+    showToast(`Deleted ${deletedIds.length} items`);
   };
 
   // Universe AI Image Handlers
@@ -2929,6 +3400,15 @@ export default function App() {
                 });
                 showToast(playNext ? 'Queued to play next' : 'Added to queue');
               }}
+              onAddTracksToQueue={(ids) => {
+                if (ids.length === 0) return;
+                setQueueIds((prev) => {
+                  const existing = new Set(prev);
+                  const added = ids.filter((id) => !existing.has(id));
+                  return [...prev, ...added];
+                });
+                showToast(`Added ${ids.length} track(s) to queue`);
+              }}
               onRemoveFromQueue={(idx) =>
                 setQueueIds((prev) => prev.filter((_, i) => i !== idx))
               }
@@ -2952,6 +3432,17 @@ export default function App() {
                 void savePlaylist(pl);
                 setPlaylists((prev) => [...prev, pl]);
               }}
+              onCreatePlaylistWithTracks={(name, ids) => {
+                const pl: UserPlaylist = {
+                  id: `pl:${Date.now()}`,
+                  name,
+                  trackIds: Array.from(new Set(ids)),
+                  createdAt: Date.now(),
+                };
+                void savePlaylist(pl);
+                setPlaylists((prev) => [...prev, pl]);
+                showToast(`Created "${name}" with ${pl.trackIds.length} track(s)`);
+              }}
               onAddTrackToPlaylist={(playlistId, trackId) => {
                 setPlaylists((prev) =>
                   prev.map((pl) => {
@@ -2962,6 +3453,19 @@ export default function App() {
                   })
                 );
                 showToast('Added to playlist');
+              }}
+              onAddTracksToPlaylist={(playlistId, trackIds) => {
+                if (trackIds.length === 0) return;
+                setPlaylists((prev) =>
+                  prev.map((pl) => {
+                    if (pl.id !== playlistId) return pl;
+                    const merged = Array.from(new Set([...pl.trackIds, ...trackIds]));
+                    const updated = { ...pl, trackIds: merged };
+                    void savePlaylist(updated);
+                    return updated;
+                  })
+                );
+                showToast(`Added ${trackIds.length} track(s) to playlist`);
               }}
               onRemoveTrackFromPlaylist={(playlistId, trackId) => {
                 setPlaylists((prev) =>
@@ -3024,6 +3528,7 @@ export default function App() {
                 );
               }}
               videoEntries={videoEntries}
+              videoMetaMap={videoMetaMap}
               subtitleEntries={subtitleEntries}
               pdfEntries={pdfEntries}
               savedLinks={savedLinks}
@@ -3076,6 +3581,7 @@ export default function App() {
                 showToast('Cleared recently played history');
               }}
               onDeleteFile={handleDeleteFile}
+              onDeleteFiles={handleDeleteFiles}
               gestureLockEnabled={isGestureLockActive}
               onOpenGestureSecurity={handleOpenGestureSecurity}
               onExportStandaloneHtml={() => void handleExportStandaloneHtml()}
@@ -3209,6 +3715,7 @@ export default function App() {
               allEntries={entries}
               folders={folders}
               trackMetaMap={trackMetaMap}
+              videoMetaMap={videoMetaMap}
               pdfStates={pdfStates}
               hasLiveFolder={Boolean(rootHandle)}
               linkedFolderName={rootHandle?.name || null}
@@ -3220,12 +3727,18 @@ export default function App() {
               onUploadToFolder={handleUploadToFolder}
               onRenameFile={handleRenameFile}
               onDeleteFile={handleDeleteFile}
+              onDeleteFiles={handleDeleteFiles}
               onOpenAudio={(entry) => {
                 setWorkspace('audio');
                 void playTrackById(
                   entry.id,
                   audioEntries.map((e) => e.id)
                 );
+              }}
+              onPlayAudioBatch={(trackIds) => {
+                if (trackIds.length === 0) return;
+                setWorkspace('audio');
+                void playTrackById(trackIds[0], trackIds);
               }}
               onOpenPdf={handleRequestOpenPdf}
               onSetAsWallpaper={async (entry) => {
@@ -3410,6 +3923,7 @@ export default function App() {
         reconciledDeletionsCount={reconciledDeletionsCount}
         nativeObserverActive={nativeObserverActive}
         onTogglePermission={handleTogglePermission}
+        onToggleDisplayOverOtherApps={handleToggleDisplayOverOtherApps}
         onConnectLiveFolder={handleConnectLiveFolder}
         onPickFallbackDirectory={handlePickFallbackDirectory}
         onPickMultipleFiles={handlePickMultipleFiles}
@@ -3420,6 +3934,7 @@ export default function App() {
         isSecurityUnlocked={isSecurityUnlocked}
         onOpenGestureSecurity={handleOpenGestureSecurity}
         onExportStandaloneHtml={() => void handleExportStandaloneHtml()}
+        onClearAllUploadedData={handleClearAllUploadedData}
       />
 
       <GestureSecurityModal

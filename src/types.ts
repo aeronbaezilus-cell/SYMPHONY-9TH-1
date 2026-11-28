@@ -47,6 +47,8 @@ export interface TrackMetadata {
   resumePositionSec?: number;
   completed?: boolean;
   bookmarks?: AudiobookBookmark[];
+  videoWidth?: number;
+  videoHeight?: number;
 }
 
 export type SmartPlaylistGroupBy = 'artist' | 'album' | 'genre';
@@ -215,6 +217,7 @@ export interface PermissionState {
   photosAndVideos: boolean;
   allFilesAccess: boolean;
   realTimeSyncEnabled: boolean;
+  displayOverOtherApps: boolean;
 }
 
 export interface GestureLockSettings {

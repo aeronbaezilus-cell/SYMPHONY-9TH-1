@@ -1,6 +1,8 @@
 import {
   AiVoiceReaderProfile,
   AudiobookBookmark,
+  DeviceFileEntry,
+  FileCategory,
   GestureLockSettings,
   PdfDocState,
   PdfThemeId,
@@ -48,6 +50,8 @@ export interface StoredTrackRecord {
   resumePositionSec?: number;
   completed?: boolean;
   bookmarks?: AudiobookBookmark[];
+  videoWidth?: number;
+  videoHeight?: number;
 }
 
 export interface StoredFallbackFile {
@@ -157,14 +161,84 @@ export const DEFAULT_PERMISSIONS: PermissionState = {
   photosAndVideos: false,
   allFilesAccess: false,
   realTimeSyncEnabled: true,
+  displayOverOtherApps: false,
 };
 
 export async function loadPermissions(): Promise<PermissionState> {
-  return (await kvGet<PermissionState>('permissions')) ?? DEFAULT_PERMISSIONS;
+  const stored = await kvGet<Partial<PermissionState>>('permissions');
+  return stored ? { ...DEFAULT_PERMISSIONS, ...stored } : DEFAULT_PERMISSIONS;
 }
 
 export async function savePermissions(perms: PermissionState): Promise<void> {
   await kvSet('permissions', perms);
+}
+
+// Fast startup library cache so scanned songs & folders appear instantly on app entry
+export interface CachedLibraryEntry {
+  id: string;
+  name: string;
+  relativePath: string;
+  folderPath: string;
+  size: number;
+  lastModified: number;
+  mimeType: string;
+  category: FileCategory;
+  extension: string;
+  nativeUrl?: string;
+  nativePath?: string;
+}
+
+export interface CachedLibrarySnapshot {
+  entries: CachedLibraryEntry[];
+  folders: string[];
+  source: 'native' | 'fs';
+  rootName?: string;
+  updatedAt: number;
+}
+
+export async function loadCachedLibrarySnapshot(): Promise<CachedLibrarySnapshot | null> {
+  try {
+    const snap = await kvGet<CachedLibrarySnapshot>('cachedLibrarySnapshot');
+    if (!snap || !Array.isArray(snap.entries)) return null;
+    return snap;
+  } catch {
+    return null;
+  }
+}
+
+export async function saveCachedLibrarySnapshot(
+  entries: DeviceFileEntry[],
+  folders: string[],
+  source: 'native' | 'fs',
+  rootName?: string
+): Promise<void> {
+  try {
+    const lightweight: CachedLibraryEntry[] = entries
+      .filter((e) => (source === 'native' ? e.id.startsWith('native:') : e.id.startsWith('fs:')))
+      .filter((e) => e.category !== 'video')
+      .map((e) => ({
+        id: e.id,
+        name: e.name,
+        relativePath: e.relativePath,
+        folderPath: e.folderPath,
+        size: e.size,
+        lastModified: e.lastModified,
+        mimeType: e.mimeType,
+        category: e.category,
+        extension: e.extension,
+        nativeUrl: e.nativeUrl,
+        nativePath: e.nativePath,
+      }));
+    await kvSet<CachedLibrarySnapshot>('cachedLibrarySnapshot', {
+      entries: lightweight,
+      folders,
+      source,
+      rootName,
+      updatedAt: Date.now(),
+    });
+  } catch {
+    // Ignore IDB quota edge cases
+  }
 }
 
 // Gesture Security Lock & Sensitive Folders
@@ -415,6 +489,18 @@ export async function clearFallbackFiles(): Promise<void> {
   await clearStore(STORES.FALLBACK_FILES);
 }
 
+export async function clearAllUploadedLibraryData(): Promise<void> {
+  await Promise.all([
+    clearStore(STORES.FALLBACK_FILES),
+    clearStore(STORES.TRACK_META),
+    clearStore(STORES.PLAYLISTS),
+    clearStore(STORES.PDF_STATES),
+    clearStore(STORES.WALLPAPERS),
+    deleteFromStore(STORES.KV, 'cachedLibrarySnapshot'),
+    deleteFromStore(STORES.KV, 'rootDirHandle'),
+  ]);
+}
+
 export function trackMetadataFromRecord(
   id: string,
   fallbackTitle: string,
@@ -437,6 +523,8 @@ export function trackMetadataFromRecord(
     resumePositionSec: rec?.resumePositionSec || 0,
     completed: rec?.completed || false,
     bookmarks: Array.isArray(rec?.bookmarks) ? rec.bookmarks : [],
+    videoWidth: rec?.videoWidth,
+    videoHeight: rec?.videoHeight,
   };
 }
 

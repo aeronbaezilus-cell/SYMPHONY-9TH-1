@@ -20,6 +20,7 @@ interface NativeMediaPlugin {
     positionMs: number;
     playbackRate?: number;
   }) => Promise<void>;
+  setFloatingOverlay?: (options: { enabled: boolean }) => Promise<void>;
   clearMedia: () => Promise<void>;
   addListener?: (
     eventName: 'mediaAction',
@@ -106,10 +107,15 @@ export function getFallbackLockScreenArtworkDataUrl(): string | null {
   }
 }
 
+export function getCachedLockScreenArtworkDataUrl(blob?: Blob | null): string | null {
+  if (!blob) return null;
+  return cachedArtworkDataUrl.get(blob) || null;
+}
+
 /**
- * Converts a cover Blob into a high-res square JPEG Data URL (`1024x1024`) so
- * Android SystemUI (Lock Screen & Media Notification) can render it across processes
- * without failing on transient `blob:` URLs.
+ * Converts a cover Blob into a compact, fast square JPEG Data URL (`384x384`) so
+ * Android SystemUI (Lock Screen & Media Notification) receives artwork in <10ms
+ * without Binder IPC stalls.
  */
 export async function blobToLockScreenDataUrl(blob: Blob): Promise<string | null> {
   const existing = cachedArtworkDataUrl.get(blob);
@@ -125,7 +131,7 @@ export async function blobToLockScreenDataUrl(blob: Blob): Promise<string | null
         el.src = objUrl;
       });
 
-      const targetSize = Math.min(1024, Math.max(512, Math.max(img.naturalWidth, img.naturalHeight)));
+      const targetSize = 384;
       const canvas = document.createElement('canvas');
       canvas.width = targetSize;
       canvas.height = targetSize;
@@ -143,7 +149,7 @@ export async function blobToLockScreenDataUrl(blob: Blob): Promise<string | null
       ctx.fillRect(0, 0, targetSize, targetSize);
       ctx.drawImage(img, dx, dy, drawW, drawH);
 
-      const dataUrl = canvas.toDataURL('image/jpeg', 0.92);
+      const dataUrl = canvas.toDataURL('image/jpeg', 0.84);
       cachedArtworkDataUrl.set(blob, dataUrl);
       return dataUrl;
     } finally {
@@ -277,6 +283,16 @@ export function updateAndroidMediaPosition(
       .catch(() => {
         // ignore
       });
+  }
+}
+
+export async function setNativeFloatingOverlay(enabled: boolean) {
+  const nativePlugin = getNativeMediaPlugin();
+  if (!nativePlugin?.setFloatingOverlay) return;
+  try {
+    await nativePlugin.setFloatingOverlay({ enabled });
+  } catch {
+    // ignore
   }
 }
 
