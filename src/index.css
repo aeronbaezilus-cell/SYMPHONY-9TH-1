@@ -25,6 +25,12 @@
     font-family: var(--font-display);
   }
 
+  button,
+  [role="button"],
+  a {
+    touch-action: manipulation;
+  }
+
   .font-mono {
     font-family: var(--font-mono);
     font-variant-numeric: tabular-nums;
@@ -50,6 +56,7 @@
 .lightweight-row {
   content-visibility: auto;
   contain-intrinsic-size: 64px;
+  contain: layout style paint;
 }
 
 /* Clean dark scrollbar */

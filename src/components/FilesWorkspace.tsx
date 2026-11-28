@@ -479,7 +479,7 @@ export const FilesWorkspace: React.FC<FilesWorkspaceProps> = ({
       {/* Top Toolbar */}
       <header
         className={`relative z-30 shrink-0 space-y-3 border-b border-zinc-800/70 px-4 py-3 ${
-          wallpaperActive ? 'bg-black/35 backdrop-blur-md' : ''
+          wallpaperActive ? 'bg-black/70' : ''
         }`}
       >
         <div className="flex flex-wrap items-center justify-between gap-2">

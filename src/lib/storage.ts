@@ -354,11 +354,57 @@ export async function saveCachedTtsAudio(key: string, audioDataUrl: string): Pro
 
 // Fallback local files store (for mobile browsers without showDirectoryPicker)
 export async function loadFallbackFiles(): Promise<StoredFallbackFile[]> {
-  return getAllFromStore<StoredFallbackFile>(STORES.FALLBACK_FILES);
+  try {
+    return await getAllFromStore<StoredFallbackFile>(STORES.FALLBACK_FILES);
+  } catch {
+    return [];
+  }
 }
 
 export async function saveFallbackFile(item: StoredFallbackFile): Promise<void> {
   await putInStore(STORES.FALLBACK_FILES, item);
+}
+
+export async function saveFallbackFilesBatch(items: StoredFallbackFile[]): Promise<number> {
+  if (items.length === 0) return 0;
+  try {
+    const db = await openDB();
+    await new Promise<void>((resolve, reject) => {
+      const tx = db.transaction(STORES.FALLBACK_FILES, 'readwrite');
+      const store = tx.objectStore(STORES.FALLBACK_FILES);
+      for (const item of items) {
+        store.put(item);
+      }
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => reject(tx.error);
+      tx.onabort = () => reject(tx.error || new Error('Transaction aborted'));
+    });
+    return items.length;
+  } catch {
+    let saved = 0;
+    for (const item of items) {
+      try {
+        await putInStore(STORES.FALLBACK_FILES, item);
+        saved++;
+      } catch {
+        // skip item that exceeds quota or cannot be cloned
+      }
+    }
+    return saved;
+  }
+}
+
+export async function requestPersistentStorage(): Promise<boolean> {
+  try {
+    if (typeof navigator !== 'undefined' && navigator.storage?.persist) {
+      const already = await navigator.storage.persisted?.();
+      if (already) return true;
+      return await navigator.storage.persist();
+    }
+  } catch {
+    // ignore unsupported environment
+  }
+  return false;
 }
 
 export async function deleteFallbackFile(id: string): Promise<void> {

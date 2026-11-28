@@ -8,11 +8,17 @@ interface NativeMediaPlugin {
     artist: string;
     album: string;
     isPlaying: boolean;
+    isFavorite?: boolean;
     durationMs: number;
     positionMs: number;
+    playbackRate?: number;
     artworkBase64?: string;
-    artworkChanged?: boolean;
-    isFavorite?: boolean;
+  }) => Promise<void>;
+  updatePosition?: (options: {
+    isPlaying: boolean;
+    durationMs: number;
+    positionMs: number;
+    playbackRate?: number;
   }) => Promise<void>;
   clearMedia: () => Promise<void>;
   addListener?: (
@@ -37,32 +43,71 @@ function getNativeMediaPlugin(): NativeMediaPlugin | null {
 }
 
 const cachedArtworkDataUrl = new WeakMap<Blob, string>();
+let fallbackArtworkDataUrlCache: string | null = null;
 
-type NativeUpdate = Parameters<NativeMediaPlugin['updateMedia']>[0];
-let lastNativeUpdate: NativeUpdate | null = null;
+/**
+ * Generates a crisp dark Symphony No. 9 square album badge when a track has no embedded/folder art,
+ * preventing Android SystemUI from falling back to a blank cream square.
+ */
+export function getFallbackLockScreenArtworkDataUrl(): string | null {
+  if (fallbackArtworkDataUrlCache) return fallbackArtworkDataUrlCache;
+  if (typeof document === 'undefined') return null;
+  try {
+    const size = 512;
+    const canvas = document.createElement('canvas');
+    canvas.width = size;
+    canvas.height = size;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return null;
 
-export function isNativeMediaAvailable(): boolean {
-  return getNativeMediaPlugin() !== null;
-}
+    const grad = ctx.createLinearGradient(0, 0, size, size);
+    grad.addColorStop(0, '#1f1932');
+    grad.addColorStop(0.55, '#111827');
+    grad.addColorStop(1, '#09090b');
+    ctx.fillStyle = grad;
+    ctx.fillRect(0, 0, size, size);
 
-/** Push the current playhead to the native card (call after a seek / track resume). */
-export function syncNativePositionNow(positionSec: number, durationSec: number, isPlaying: boolean) {
-  const plugin = getNativeMediaPlugin();
-  if (!plugin || !lastNativeUpdate) return;
-  const payload: NativeUpdate = {
-    ...lastNativeUpdate,
-    isPlaying,
-    durationMs: Math.max(0, Math.round((Number.isFinite(durationSec) ? durationSec : 0) * 1000)),
-    positionMs: Math.max(0, Math.round((Number.isFinite(positionSec) ? positionSec : 0) * 1000)),
-    artworkBase64: undefined,
-    artworkChanged: false,
-  };
-  lastNativeUpdate = payload;
-  void plugin.updateMedia(payload).catch(() => {});
+    const glow = ctx.createRadialGradient(
+      size * 0.5,
+      size * 0.5,
+      size * 0.05,
+      size * 0.5,
+      size * 0.5,
+      size * 0.44
+    );
+    glow.addColorStop(0, 'rgba(249, 115, 22, 0.28)');
+    glow.addColorStop(1, 'rgba(249, 115, 22, 0)');
+    ctx.fillStyle = glow;
+    ctx.fillRect(0, 0, size, size);
+
+    // Draw clean music note glyph in warm amber
+    ctx.fillStyle = '#fde68a';
+    ctx.strokeStyle = '#fde68a';
+    ctx.lineCap = 'round';
+    ctx.lineJoin = 'round';
+
+    ctx.beginPath();
+    ctx.ellipse(214, 338, 38, 28, -0.35, 0, Math.PI * 2);
+    ctx.fill();
+
+    ctx.lineWidth = 22;
+    ctx.beginPath();
+    ctx.moveTo(242, 330);
+    ctx.lineTo(242, 162);
+    ctx.lineTo(324, 146);
+    ctx.lineTo(324, 186);
+    ctx.lineTo(242, 202);
+    ctx.stroke();
+
+    fallbackArtworkDataUrlCache = canvas.toDataURL('image/png');
+    return fallbackArtworkDataUrlCache;
+  } catch {
+    return null;
+  }
 }
 
 /**
- * Converts a cover Blob into a square JPEG Data URL (max 600x600, small enough for an Android Intent) so
+ * Converts a cover Blob into a high-res square JPEG Data URL (`1024x1024`) so
  * Android SystemUI (Lock Screen & Media Notification) can render it across processes
  * without failing on transient `blob:` URLs.
  */
@@ -80,7 +125,7 @@ export async function blobToLockScreenDataUrl(blob: Blob): Promise<string | null
         el.src = objUrl;
       });
 
-      const targetSize = Math.min(600, Math.max(256, Math.max(img.naturalWidth, img.naturalHeight)));
+      const targetSize = Math.min(1024, Math.max(512, Math.max(img.naturalWidth, img.naturalHeight)));
       const canvas = document.createElement('canvas');
       canvas.width = targetSize;
       canvas.height = targetSize;
@@ -98,7 +143,7 @@ export async function blobToLockScreenDataUrl(blob: Blob): Promise<string | null
       ctx.fillRect(0, 0, targetSize, targetSize);
       ctx.drawImage(img, dx, dy, drawW, drawH);
 
-      const dataUrl = canvas.toDataURL('image/jpeg', 0.85);
+      const dataUrl = canvas.toDataURL('image/jpeg', 0.92);
       cachedArtworkDataUrl.set(blob, dataUrl);
       return dataUrl;
     } finally {
@@ -114,23 +159,35 @@ export async function syncAndroidMediaNotification(params: {
   artist: string;
   album: string;
   isPlaying: boolean;
+  isFavorite?: boolean;
   durationSec: number;
   positionSec: number;
+  playbackRate?: number;
   artworkDataUrl?: string | null;
-  isFavorite?: boolean;
-  artworkChanged?: boolean;
 }) {
-  const { title, artist, album, isPlaying, durationSec, positionSec, artworkDataUrl } = params;
-  const isFavorite = Boolean(params.isFavorite);
-  const nativePlugin = getNativeMediaPlugin();
+  const {
+    title,
+    artist,
+    album,
+    isPlaying,
+    isFavorite = false,
+    durationSec,
+    positionSec,
+    playbackRate = 1,
+    artworkDataUrl,
+  } = params;
 
-  // In the APK the native notification is the only media card. Also publishing a
-  // WebView MediaSession would create a SECOND, plainer card (the two dots on the lock screen).
-  if (!nativePlugin && 'mediaSession' in navigator) {
-    const artworkList: MediaImage[] = artworkDataUrl
+  const resolvedArtist = artist && artist.trim() ? artist : '<unknown>';
+  const resolvedArtwork = artworkDataUrl || getFallbackLockScreenArtworkDataUrl();
+
+  if ('mediaSession' in navigator) {
+    const artworkList: MediaImage[] = resolvedArtwork
       ? [
-          { src: artworkDataUrl, sizes: '512x512', type: 'image/jpeg' },
-          { src: artworkDataUrl, sizes: '1024x1024', type: 'image/jpeg' },
+          {
+            src: resolvedArtwork,
+            sizes: '512x512',
+            type: resolvedArtwork.startsWith('data:image/png') ? 'image/png' : 'image/jpeg',
+          },
         ]
       : [
           { src: '/pwa-192x192.png', sizes: '192x192', type: 'image/png' },
@@ -139,7 +196,7 @@ export async function syncAndroidMediaNotification(params: {
 
     navigator.mediaSession.metadata = new MediaMetadata({
       title,
-      artist: artist === '<unknown>' ? 'Symphony No. 9' : artist,
+      artist: resolvedArtist,
       album: album || 'Symphony No. 9',
       artwork: artworkList,
     });
@@ -153,7 +210,7 @@ export async function syncAndroidMediaNotification(params: {
       try {
         navigator.mediaSession.setPositionState({
           duration: durationSec,
-          playbackRate: isPlaying ? 1 : 0,
+          playbackRate: isPlaying ? (playbackRate > 0 ? playbackRate : 1) : 0,
           position: Math.max(0, Math.min(durationSec, Number.isFinite(positionSec) ? positionSec : 0)),
         });
       } catch {
@@ -162,46 +219,68 @@ export async function syncAndroidMediaNotification(params: {
     }
   }
 
+  const nativePlugin = getNativeMediaPlugin();
   if (nativePlugin) {
     try {
-      const payload: NativeUpdate = {
+      await nativePlugin.updateMedia({
         title,
-        artist: artist || '<unknown>',
-        album: album || '',
+        artist: resolvedArtist,
+        album: album || 'Symphony No. 9',
         isPlaying,
+        isFavorite,
         durationMs: Math.max(0, Math.round((Number.isFinite(durationSec) ? durationSec : 0) * 1000)),
         positionMs: Math.max(0, Math.round((Number.isFinite(positionSec) ? positionSec : 0) * 1000)),
-        artworkBase64: params.artworkChanged === false ? undefined : artworkDataUrl || undefined,
-        artworkChanged: params.artworkChanged !== false,
-        isFavorite,
-      };
-      lastNativeUpdate = payload;
-      await nativePlugin.updateMedia(payload);
+        playbackRate: playbackRate > 0 ? playbackRate : 1,
+        artworkBase64: artworkDataUrl || undefined,
+      });
     } catch {
       // ignore if native service isn't ready
     }
   }
 }
 
-export function updateAndroidMediaPosition(durationSec: number, positionSec: number, isPlaying: boolean) {
-  if (getNativeMediaPlugin()) return; // native card interpolates the playhead by itself
+export function updateAndroidMediaPosition(
+  durationSec: number,
+  positionSec: number,
+  isPlaying: boolean,
+  playbackRate = 1
+) {
+  const safeDur = Number.isFinite(durationSec) && durationSec > 0 ? durationSec : 0;
+  const safePos =
+    safeDur > 0
+      ? Math.max(0, Math.min(safeDur, Number.isFinite(positionSec) ? positionSec : 0))
+      : Math.max(0, Number.isFinite(positionSec) ? positionSec : 0);
+
   if ('mediaSession' in navigator && typeof navigator.mediaSession.setPositionState === 'function') {
-    if (Number.isFinite(durationSec) && durationSec > 0) {
+    if (safeDur > 0) {
       try {
         navigator.mediaSession.setPositionState({
-          duration: durationSec,
-          playbackRate: isPlaying ? 1 : 0,
-          position: Math.max(0, Math.min(durationSec, Number.isFinite(positionSec) ? positionSec : 0)),
+          duration: safeDur,
+          playbackRate: isPlaying ? (playbackRate > 0 ? playbackRate : 1) : 0,
+          position: safePos,
         });
       } catch {
         // ignore
       }
     }
   }
+
+  const nativePlugin = getNativeMediaPlugin();
+  if (nativePlugin?.updatePosition) {
+    void nativePlugin
+      .updatePosition({
+        isPlaying,
+        durationMs: Math.round(safeDur * 1000),
+        positionMs: Math.round(safePos * 1000),
+        playbackRate: playbackRate > 0 ? playbackRate : 1,
+      })
+      .catch(() => {
+        // ignore
+      });
+  }
 }
 
 export async function clearAndroidMediaNotification() {
-  lastNativeUpdate = null;
   if ('mediaSession' in navigator) {
     navigator.mediaSession.metadata = null;
     navigator.mediaSession.playbackState = 'none';
@@ -221,10 +300,9 @@ export function subscribeNativeMediaActions(handlers: {
   onPause: () => void;
   onPrev: () => void;
   onNext: () => void;
+  onFavorite?: () => void;
   onSeekTo: (positionSec: number) => void;
   onStop: () => void;
-  onFavorite?: () => void;
-  onClose?: () => void;
 }): () => void {
   const nativePlugin = getNativeMediaPlugin();
   if (!nativePlugin?.addListener) return () => {};
@@ -248,6 +326,9 @@ export function subscribeNativeMediaActions(handlers: {
         case 'next':
           handlers.onNext();
           break;
+        case 'favorite':
+          handlers.onFavorite?.();
+          break;
         case 'seekto':
           if (typeof evt.positionMs === 'number') {
             handlers.onSeekTo(evt.positionMs / 1000);
@@ -255,12 +336,6 @@ export function subscribeNativeMediaActions(handlers: {
           break;
         case 'stop':
           handlers.onStop();
-          break;
-        case 'favorite':
-          handlers.onFavorite?.();
-          break;
-        case 'close':
-          (handlers.onClose || handlers.onStop)();
           break;
       }
     });

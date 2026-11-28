@@ -103,6 +103,7 @@ export const SteadyScrubber: React.FC<SteadyScrubberProps> = ({
       aria-valuemin={min}
       aria-valuemax={safeMax}
       aria-valuenow={clamped}
+      onTouchStart={(e) => e.stopPropagation()}
       onPointerDown={handlePointerDown}
       onPointerMove={handlePointerMove}
       onPointerUp={handlePointerUp}
@@ -123,7 +124,7 @@ export const SteadyScrubber: React.FC<SteadyScrubberProps> = ({
         />
       </div>
       <div
-        className="pointer-events-none absolute top-1/2 h-4 w-4 -translate-x-1/2 -translate-y-1/2 rounded-full border-2 shadow-md"
+        className="pointer-events-none absolute top-1/2 h-4 w-4 -translate-x-1/2 -translate-y-1/2 rounded-full border-2 shadow-md will-change-transform"
         style={{
           left: `${pct}%`,
           backgroundColor: accentColor,

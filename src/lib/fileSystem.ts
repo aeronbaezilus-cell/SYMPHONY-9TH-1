@@ -222,6 +222,102 @@ export async function scanDirectoryHandle(
   return { entries, folders: Array.from(folderSet).sort(compareFolderPaths) };
 }
 
+const MAX_IN_MEMORY_MATERIALIZE_BYTES = 250 * 1024 * 1024;
+
+/**
+ * Converts a transient `<input type="file">` File handle (which Android Chrome/WebView
+ * backs with temporary `content://` permissions that break after reload) into a
+ * durable byte-backed Blob safe for IndexedDB persistence.
+ */
+export async function materializeFileBlob(file: File, fallbackMime?: string): Promise<Blob> {
+  const mime = file.type || fallbackMime || 'application/octet-stream';
+  if (file.size > MAX_IN_MEMORY_MATERIALIZE_BYTES) {
+    return file;
+  }
+  try {
+    const buffer = await file.arrayBuffer();
+    return new Blob([buffer], { type: mime });
+  } catch {
+    return file;
+  }
+}
+
+export async function fileListToEntriesAsync(
+  files: FileList | File[],
+  targetFolder?: string
+): Promise<{
+  entries: DeviceFileEntry[];
+  folders: string[];
+  fallbackRecords: StoredFallbackFile[];
+}> {
+  const cleanTarget = targetFolder && targetFolder !== 'Internal Storage' ? targetFolder : '';
+  const arr = Array.from(files);
+  const entries: DeviceFileEntry[] = [];
+  const folderSet = new Set<string>();
+  const fallbackRecords: StoredFallbackFile[] = [];
+
+  for (const file of arr) {
+    if (file.name.startsWith('.')) continue;
+    const rawRel = (file as File & { webkitRelativePath?: string }).webkitRelativePath || file.name;
+    const rawParts = rawRel.split('/').filter(Boolean);
+    const rawFolder = rawParts.length > 1 ? rawParts.slice(0, -1).join('/') : '';
+    const resolvedFolder = rawFolder
+      ? cleanTarget
+        ? `${cleanTarget}/${rawFolder}`
+        : rawFolder
+      : cleanTarget;
+    const resolvedRel = resolvedFolder ? `${resolvedFolder}/${file.name}` : file.name;
+
+    if (resolvedFolder) {
+      const segs = resolvedFolder.split('/').filter(Boolean);
+      let acc = '';
+      for (const s of segs) {
+        acc = acc ? `${acc}/${s}` : s;
+        folderSet.add(acc);
+      }
+    }
+
+    const id = `local:${resolvedRel}:${file.size}`;
+    const durableBlob = await materializeFileBlob(file);
+    const durableFile = new File([durableBlob], file.name, {
+      type: durableBlob.type || file.type,
+      lastModified: file.lastModified,
+    });
+
+    entries.push({
+      id,
+      name: file.name,
+      relativePath: resolvedRel,
+      folderPath: resolvedFolder,
+      size: file.size,
+      lastModified: file.lastModified,
+      mimeType: durableBlob.type || file.type,
+      category: categorizeFile(file.name, durableBlob.type || file.type),
+      extension: getExtension(file.name),
+      file: durableFile,
+    });
+
+    fallbackRecords.push({
+      id,
+      name: file.name,
+      relativePath: resolvedRel,
+      folderPath: resolvedFolder,
+      size: file.size,
+      lastModified: file.lastModified,
+      mimeType: durableBlob.type || file.type,
+      blob: durableBlob,
+    });
+  }
+
+  entries.sort((a, b) => {
+    const fCmp = compareFolderPaths(a.folderPath, b.folderPath);
+    if (fCmp !== 0) return fCmp;
+    return compareNatural(a.name, b.name);
+  });
+
+  return { entries, folders: Array.from(folderSet).sort(compareFolderPaths), fallbackRecords };
+}
+
 export function fileListToEntries(files: FileList | File[]): {
   entries: DeviceFileEntry[];
   folders: string[];
@@ -286,32 +382,41 @@ export function fallbackRecordsToEntries(records: StoredFallbackFile[]): {
   folders: string[];
 } {
   const folderSet = new Set<string>();
-  const entries: DeviceFileEntry[] = records.map((rec) => {
-    if (rec.folderPath) {
-      const segs = rec.folderPath.split('/');
-      let acc = '';
-      for (const s of segs) {
-        acc = acc ? `${acc}/${s}` : s;
-        folderSet.add(acc);
+  const entries: DeviceFileEntry[] = [];
+  for (const rec of records) {
+    if (!rec || !rec.name || !rec.blob) continue;
+    try {
+      if (rec.folderPath) {
+        const segs = rec.folderPath.split('/').filter(Boolean);
+        let acc = '';
+        for (const s of segs) {
+          acc = acc ? `${acc}/${s}` : s;
+          folderSet.add(acc);
+        }
       }
+      const file =
+        rec.blob instanceof File && rec.blob.name === rec.name
+          ? rec.blob
+          : new File([rec.blob], rec.name, {
+              type: rec.mimeType || (rec.blob instanceof Blob ? rec.blob.type : ''),
+              lastModified: rec.lastModified,
+            });
+      entries.push({
+        id: rec.id,
+        name: rec.name,
+        relativePath: rec.relativePath || rec.name,
+        folderPath: rec.folderPath || '',
+        size: rec.size || file.size,
+        lastModified: rec.lastModified || Date.now(),
+        mimeType: rec.mimeType || file.type,
+        category: categorizeFile(rec.name, rec.mimeType || file.type),
+        extension: getExtension(rec.name),
+        file,
+      });
+    } catch {
+      // Skip any unreadable legacy record without aborting remaining uploaded files
     }
-    const file = new File([rec.blob], rec.name, {
-      type: rec.mimeType,
-      lastModified: rec.lastModified,
-    });
-    return {
-      id: rec.id,
-      name: rec.name,
-      relativePath: rec.relativePath,
-      folderPath: rec.folderPath,
-      size: rec.size,
-      lastModified: rec.lastModified,
-      mimeType: rec.mimeType,
-      category: categorizeFile(rec.name, rec.mimeType),
-      extension: getExtension(rec.name),
-      file,
-    };
-  });
+  }
   entries.sort((a, b) => {
     const fCmp = compareFolderPaths(a.folderPath, b.folderPath);
     if (fCmp !== 0) return fCmp;

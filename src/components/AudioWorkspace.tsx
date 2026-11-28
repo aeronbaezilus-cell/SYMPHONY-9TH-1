@@ -1,4 +1,4 @@
-import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowDown,
   ArrowLeft,
@@ -109,6 +109,200 @@ const PAGER_TABS: AudioSubTab[] = [
 ];
 
 const AUDIOBOOK_SPEEDS = [0.85, 1, 1.25, 1.5, 1.75, 2];
+
+const formatPlayedAgo = (ms: number) => {
+  if (!ms || ms <= 0) return '';
+  const diffSec = Math.max(0, Math.floor((Date.now() - ms) / 1000));
+  if (diffSec < 60) return 'Just now';
+  if (diffSec < 3600) return `${Math.floor(diffSec / 60)}m ago`;
+  if (diffSec < 86400) return `${Math.floor(diffSec / 3600)}h ago`;
+  if (diffSec < 7 * 86400) return `${Math.floor(diffSec / 86400)}d ago`;
+  try {
+    return new Date(ms).toLocaleDateString('en-US', { month: 'short', day: 'numeric' });
+  } catch {
+    return '';
+  }
+};
+
+interface SongRowProps {
+  entry: DeviceFileEntry;
+  meta: TrackMetadata;
+  listIds: string[];
+  isActive: boolean;
+  isRowPlaying: boolean;
+  accentLight: string;
+  accentGradientFrom: string;
+  accentGradientTo: string;
+  accentBorder: string;
+  accentSoftBg: string;
+  accentRowBg: string;
+  wallpaperActive: boolean;
+  ignoreTrackArt: boolean;
+  showPlayedAt: boolean;
+  secondaryCue: string;
+  onRowTap: (entryId: string, isActive: boolean, listIds: string[]) => void;
+  onOpenOptions: (entry: DeviceFileEntry) => void;
+}
+
+const SongRow = React.memo<SongRowProps>(
+  ({
+    entry,
+    meta,
+    listIds,
+    isActive,
+    isRowPlaying,
+    accentLight,
+    accentGradientFrom,
+    accentGradientTo,
+    accentBorder,
+    accentSoftBg,
+    accentRowBg,
+    wallpaperActive,
+    ignoreTrackArt,
+    showPlayedAt,
+    secondaryCue,
+    onRowTap,
+    onOpenOptions,
+  }) => {
+    const playedAgo = showPlayedAt && meta.lastPlayedAt > 0 ? formatPlayedAgo(meta.lastPlayedAt) : '';
+
+    return (
+      <div
+        className={`lightweight-row flex min-h-[64px] items-center gap-3 px-4 py-2 transition-colors ${
+          isActive
+            ? ''
+            : wallpaperActive
+              ? 'hover:bg-white/10'
+              : 'hover:bg-zinc-900/60'
+        }`}
+        style={isActive ? { backgroundColor: accentRowBg } : undefined}
+      >
+        <button
+          type="button"
+          onClick={() => onRowTap(entry.id, isActive, listIds)}
+          className="flex min-w-0 flex-1 items-center gap-3.5 text-left focus:outline-none"
+        >
+          <div className="relative flex h-12 w-12 shrink-0 items-center justify-center overflow-hidden rounded-xl border border-white/10 bg-zinc-900/80 shadow-sm">
+            {!ignoreTrackArt && meta.coverUrl ? (
+              <img
+                src={meta.coverUrl}
+                alt={meta.title}
+                loading="lazy"
+                decoding="async"
+                referrerPolicy="no-referrer"
+                className="h-full w-full object-cover"
+              />
+            ) : (
+              <Music
+                className={`h-5 w-5 ${isActive ? 'opacity-30' : 'text-zinc-500'}`}
+                style={isActive ? { color: accentLight } : undefined}
+              />
+            )}
+            {isActive && (
+              <span
+                aria-hidden="true"
+                className="absolute inset-0 flex items-end justify-center gap-[3px] bg-black/50 pb-2.5"
+              >
+                <span
+                  className={`w-[3px] rounded-full ${
+                    isRowPlaying ? 'h-4 eq-bar-1' : 'h-2 opacity-80'
+                  }`}
+                  style={{ backgroundColor: accentLight }}
+                />
+                <span
+                  className={`w-[3px] rounded-full ${
+                    isRowPlaying ? 'h-5 eq-bar-2' : 'h-3.5 opacity-80'
+                  }`}
+                  style={{ backgroundColor: accentGradientFrom }}
+                />
+                <span
+                  className={`w-[3px] rounded-full ${
+                    isRowPlaying ? 'h-3.5 eq-bar-3' : 'h-1.5 opacity-80'
+                  }`}
+                  style={{ backgroundColor: accentGradientTo }}
+                />
+              </span>
+            )}
+          </div>
+
+          <div className="min-w-0 flex-1">
+            <div className="flex items-center gap-1.5">
+              <p
+                className={`truncate text-[15px] font-medium ${isActive ? '' : 'text-white'}`}
+                style={isActive ? { color: accentLight } : undefined}
+              >
+                {meta.title}
+              </p>
+              {isAudiobookDuration(meta.duration) && (
+                <span
+                  className="shrink-0 rounded border px-1.5 py-0.5 font-mono text-[9px] font-semibold uppercase tracking-wider"
+                  style={{
+                    borderColor: accentBorder,
+                    backgroundColor: accentSoftBg,
+                    color: accentLight,
+                  }}
+                >
+                  Audiobook
+                </span>
+              )}
+            </div>
+            <p className="truncate text-xs text-zinc-300/80">
+              {meta.artist}
+              {meta.album ? ` · ${meta.album}` : ''}
+              {meta.genre ? ` · ${meta.genre}` : ''}
+            </p>
+          </div>
+        </button>
+
+        <div className="shrink-0 text-right">
+          {playedAgo ? (
+            <>
+              <p className="font-mono text-[11px] font-medium" style={{ color: accentLight }}>
+                {playedAgo}
+              </p>
+              <p className="font-mono text-[10px] text-zinc-400">
+                {meta.playCount > 0 ? `${meta.playCount}×` : ''}
+                {meta.playCount > 0 && meta.duration > 0 ? ' · ' : ''}
+                {meta.duration > 0 ? formatDuration(meta.duration) : ''}
+              </p>
+            </>
+          ) : secondaryCue ? (
+            <>
+              <p className="font-mono text-[11px] font-medium" style={{ color: accentLight }}>
+                {secondaryCue}
+              </p>
+              <p className="font-mono text-[10px] text-zinc-400">
+                {meta.duration > 0 ? formatDuration(meta.duration) : entry.extension.toUpperCase()}
+              </p>
+            </>
+          ) : (
+            <>
+              <p className="font-mono text-xs text-zinc-200/90">
+                {meta.duration > 0 ? formatDuration(meta.duration) : entry.extension.toUpperCase()}
+              </p>
+              {(meta.addedAt > 0 || entry.lastModified > 0) && (
+                <p className="font-mono text-[10px] text-zinc-400">
+                  {formatShortAddedDate(meta.addedAt || entry.lastModified)}
+                </p>
+              )}
+            </>
+          )}
+        </div>
+
+        <button
+          type="button"
+          onClick={() => onOpenOptions(entry)}
+          aria-label={`Options for ${meta.title}`}
+          className="flex min-h-[44px] min-w-[44px] shrink-0 items-center justify-center rounded-full text-zinc-300 hover:bg-white/10 hover:text-white"
+        >
+          <MoreHorizontal className="h-5 w-5" />
+        </button>
+      </div>
+    );
+  }
+);
+
+SongRow.displayName = 'SongRow';
 
 interface AudioWorkspaceProps {
   audioEntries: DeviceFileEntry[];
@@ -302,16 +496,19 @@ export const AudioWorkspace: React.FC<AudioWorkspaceProps> = ({
   const uploadFolderInputRef = useRef<HTMLInputElement | null>(null);
   const uploadTargetFolderRef = useRef<string | undefined>(undefined);
 
-  // Horizontal swipeable pager + gliding pill indicator state
+  // Horizontal swipeable pager + gliding pill indicator refs (zero-re-render RAF dragging)
   const pagerViewportRef = useRef<HTMLDivElement>(null);
+  const pagerTrackRef = useRef<HTMLDivElement>(null);
+  const pillRef = useRef<HTMLDivElement>(null);
   const tabBarRef = useRef<HTMLDivElement>(null);
   const tabButtonRefs = useRef<Partial<Record<AudioSubTab, HTMLButtonElement | null>>>({});
   const [pillMetrics, setPillMetrics] = useState<{ left: number; width: number }>({
     left: 0,
     width: 0,
   });
-  const [pagerDragX, setPagerDragX] = useState(0);
-  const [pagerDragging, setPagerDragging] = useState(false);
+  const pillMetricsRef = useRef<{ left: number; width: number }>({ left: 0, width: 0 });
+  const pagerDragXRef = useRef(0);
+  const pagerRafRef = useRef<number | null>(null);
   const pagerTouchRef = useRef<{
     active: boolean;
     startX: number;
@@ -327,9 +524,11 @@ export const AudioWorkspace: React.FC<AudioWorkspaceProps> = ({
     active: false,
   });
 
-  // Expandable sheet drag-down & mini-player drag-up state
-  const [sheetDragY, setSheetDragY] = useState(0);
-  const [sheetDragging, setSheetDragging] = useState(false);
+  // Expandable sheet drag-down & mini-player drag-up refs (zero-re-render RAF dragging)
+  const sheetBackdropRef = useRef<HTMLDivElement>(null);
+  const sheetPanelRef = useRef<HTMLDivElement>(null);
+  const sheetDragYRef = useRef(0);
+  const sheetRafRef = useRef<number | null>(null);
   const sheetTouchRef = useRef<{
     active: boolean;
     startX: number;
@@ -337,14 +536,16 @@ export const AudioWorkspace: React.FC<AudioWorkspaceProps> = ({
     startTime: number;
     axis: 'none' | 'x' | 'y';
   }>({ active: false, startX: 0, startY: 0, startTime: 0, axis: 'none' });
-  const [miniDragY, setMiniDragY] = useState(0);
-  const [miniDragging, setMiniDragging] = useState(false);
+  const miniBarRef = useRef<HTMLDivElement>(null);
+  const miniDragYRef = useRef(0);
+  const miniRafRef = useRef<number | null>(null);
   const miniTouchRef = useRef<{
     active: boolean;
     startX: number;
     startY: number;
+    startTime: number;
     axis: 'none' | 'x' | 'y';
-  }>({ active: false, startX: 0, startY: 0, axis: 'none' });
+  }>({ active: false, startX: 0, startY: 0, startTime: 0, axis: 'none' });
 
   const formatCountdown = (totalSec: number) => {
     const safe = Math.max(0, Math.floor(totalSec));
@@ -428,19 +629,15 @@ export const AudioWorkspace: React.FC<AudioWorkspaceProps> = ({
     return candidates[0] || null;
   }, [audiobookEntries, trackMetaMap]);
 
-  const formatPlayedAgo = (ms: number) => {
-    if (!ms || ms <= 0) return '';
-    const diffSec = Math.max(0, Math.floor((Date.now() - ms) / 1000));
-    if (diffSec < 60) return 'Just now';
-    if (diffSec < 3600) return `${Math.floor(diffSec / 60)}m ago`;
-    if (diffSec < 86400) return `${Math.floor(diffSec / 3600)}h ago`;
-    if (diffSec < 7 * 86400) return `${Math.floor(diffSec / 86400)}d ago`;
-    try {
-      return new Date(ms).toLocaleDateString('en-US', { month: 'short', day: 'numeric' });
-    } catch {
-      return '';
-    }
-  };
+  const recentlyPlayedIds = useMemo(
+    () => recentlyPlayedTracks.map((r) => r.entry.id),
+    [recentlyPlayedTracks]
+  );
+
+  const recentShelfTracks = useMemo(
+    () => recentlyPlayedTracks.slice(0, 10),
+    [recentlyPlayedTracks]
+  );
 
   const getTrackGroupInfo = (
     entry: DeviceFileEntry,
@@ -518,14 +715,16 @@ export const AudioWorkspace: React.FC<AudioWorkspaceProps> = ({
     });
   };
 
+  const activePagerIndex = Math.max(0, PAGER_TABS.indexOf(subTab));
+
   const smartGroups = useMemo(
-    () => computeSmartGroups(smartGroupBy),
-    [audioEntries, trackMetaMap, playlists, smartGroupBy]
+    () => (Math.abs(activePagerIndex - 4) <= 1 ? computeSmartGroups(smartGroupBy) : []),
+    [audioEntries, trackMetaMap, playlists, smartGroupBy, activePagerIndex]
   );
 
   const generatorAllGroups = useMemo(
-    () => computeSmartGroups(generatorGroupBy),
-    [audioEntries, trackMetaMap, playlists, generatorGroupBy]
+    () => (showSmartGeneratorModal ? computeSmartGroups(generatorGroupBy) : []),
+    [audioEntries, trackMetaMap, playlists, generatorGroupBy, showSmartGeneratorModal]
   );
 
   const generatorCandidateGroups = useMemo(
@@ -550,6 +749,7 @@ export const AudioWorkspace: React.FC<AudioWorkspaceProps> = ({
 
   // Derive folders containing audio files
   const audioFolders = useMemo(() => {
+    if (Math.abs(activePagerIndex - 5) > 1) return [];
     const map = new Map<string, DeviceFileEntry[]>();
     for (const e of audioEntries) {
       const key = e.folderPath || 'Internal Storage';
@@ -557,15 +757,11 @@ export const AudioWorkspace: React.FC<AudioWorkspaceProps> = ({
       arr.push(e);
       map.set(key, arr);
     }
-    for (const f of folders) {
-      if (!map.has(f) && audioEntries.some((e) => e.folderPath.startsWith(`${f}/`))) {
-        // Keep top-level structure clean
-      }
-    }
     return Array.from(map.entries()).sort((a, b) => compareFolderPaths(a[0], b[0]));
-  }, [audioEntries, folders]);
+  }, [audioEntries, activePagerIndex]);
 
   const artistsList = useMemo(() => {
+    if (Math.abs(activePagerIndex - 6) > 1) return [];
     const map = new Map<string, DeviceFileEntry[]>();
     for (const e of audioEntries) {
       const artist = getMeta(e).artist || '<unknown>';
@@ -574,9 +770,10 @@ export const AudioWorkspace: React.FC<AudioWorkspaceProps> = ({
       map.set(artist, arr);
     }
     return Array.from(map.entries()).sort((a, b) => compareNatural(a[0], b[0]));
-  }, [audioEntries, trackMetaMap]);
+  }, [audioEntries, trackMetaMap, activePagerIndex]);
 
   const albumsList = useMemo(() => {
+    if (Math.abs(activePagerIndex - 7) > 1) return [];
     const map = new Map<string, DeviceFileEntry[]>();
     for (const e of audioEntries) {
       const album = getMeta(e).album || e.folderPath.split('/').pop() || 'Single';
@@ -585,7 +782,7 @@ export const AudioWorkspace: React.FC<AudioWorkspaceProps> = ({
       map.set(album, arr);
     }
     return Array.from(map.entries()).sort((a, b) => compareNatural(a[0], b[0]));
-  }, [audioEntries, trackMetaMap]);
+  }, [audioEntries, trackMetaMap, activePagerIndex]);
 
   const totalDurationAll = useMemo(() => {
     return audioEntries.reduce((acc, e) => acc + (getMeta(e).duration || 0), 0);
@@ -687,6 +884,8 @@ export const AudioWorkspace: React.FC<AudioWorkspaceProps> = ({
     entryMap,
     trackMetaMap,
   ]);
+
+  const visibleSongIds = useMemo(() => visibleSongs.map((s) => s.id), [visibleSongs]);
 
   const currentEntry = currentTrackId ? entryMap[currentTrackId] || null : null;
   const currentMeta = currentEntry ? getMeta(currentEntry) : null;
@@ -801,7 +1000,7 @@ export const AudioWorkspace: React.FC<AudioWorkspaceProps> = ({
     if (!currentEntry) {
       setPlayerSheetOpen(false);
       setShowAudiobookBookmarks(false);
-      setSheetDragY(0);
+      sheetDragYRef.current = 0;
     }
   }, [currentEntry]);
 
@@ -809,18 +1008,28 @@ export const AudioWorkspace: React.FC<AudioWorkspaceProps> = ({
     setShowAudiobookBookmarks(false);
   }, [currentTrackId]);
 
-  const activePagerIndex = Math.max(0, PAGER_TABS.indexOf(subTab));
+  useEffect(() => {
+    return () => {
+      if (pagerRafRef.current !== null) cancelAnimationFrame(pagerRafRef.current);
+      if (miniRafRef.current !== null) cancelAnimationFrame(miniRafRef.current);
+      if (sheetRafRef.current !== null) cancelAnimationFrame(sheetRafRef.current);
+    };
+  }, []);
 
   const measureActivePill = () => {
     const activeBtn = tabButtonRefs.current[subTab];
     if (!activeBtn) {
-      setPillMetrics({ left: 0, width: 0 });
+      const zero = { left: 0, width: 0 };
+      pillMetricsRef.current = zero;
+      setPillMetrics(zero);
       return;
     }
-    setPillMetrics({
+    const next = {
       left: activeBtn.offsetLeft,
       width: activeBtn.offsetWidth,
-    });
+    };
+    pillMetricsRef.current = next;
+    setPillMetrics(next);
   };
 
   useLayoutEffect(() => {
@@ -843,24 +1052,45 @@ export const AudioWorkspace: React.FC<AudioWorkspaceProps> = ({
     return () => window.removeEventListener('resize', onResize);
   }, [subTab]);
 
-  // Real-time interpolation of the gliding orange pill during horizontal swipe
-  const animatedPillMetrics = useMemo(() => {
-    if (pagerDragX === 0 || !pagerViewportRef.current) return pillMetrics;
-    const widthPx = pagerViewportRef.current.clientWidth || 1;
-    const progress = -pagerDragX / widthPx; // +1 = moving right tab, -1 = moving left tab
-    const targetIdx = progress > 0 ? activePagerIndex + 1 : activePagerIndex - 1;
-    const currentBtn = tabButtonRefs.current[PAGER_TABS[activePagerIndex]];
-    const targetBtn =
-      targetIdx >= 0 && targetIdx < PAGER_TABS.length
-        ? tabButtonRefs.current[PAGER_TABS[targetIdx]]
-        : null;
-    if (!currentBtn || !targetBtn) return pillMetrics;
-    const t = Math.min(1, Math.abs(progress));
-    return {
-      left: currentBtn.offsetLeft + (targetBtn.offsetLeft - currentBtn.offsetLeft) * t,
-      width: currentBtn.offsetWidth + (targetBtn.offsetWidth - currentBtn.offsetWidth) * t,
-    };
-  }, [pagerDragX, pillMetrics, activePagerIndex]);
+  const applyPagerTransformDirect = (dragPx: number, animate: boolean) => {
+    const track = pagerTrackRef.current;
+    if (track) {
+      track.style.transition = animate
+        ? 'transform 240ms cubic-bezier(0.22, 1, 0.36, 1)'
+        : 'none';
+      track.style.transform =
+        dragPx === 0
+          ? `translate3d(-${activePagerIndex * 100}%, 0, 0)`
+          : `translate3d(calc(-${activePagerIndex * 100}% + ${dragPx}px), 0, 0)`;
+    }
+
+    const pill = pillRef.current;
+    if (pill) {
+      pill.style.transition = animate
+        ? 'left 240ms cubic-bezier(0.22, 1, 0.36, 1), width 240ms cubic-bezier(0.22, 1, 0.36, 1)'
+        : 'none';
+      if (dragPx === 0 || !pagerViewportRef.current) {
+        pill.style.left = `${pillMetricsRef.current.left}px`;
+        pill.style.width = `${pillMetricsRef.current.width}px`;
+      } else {
+        const widthPx = pagerViewportRef.current.clientWidth || 1;
+        const progress = -dragPx / widthPx;
+        const targetIdx = progress > 0 ? activePagerIndex + 1 : activePagerIndex - 1;
+        const currentBtn = tabButtonRefs.current[PAGER_TABS[activePagerIndex]];
+        const targetBtn =
+          targetIdx >= 0 && targetIdx < PAGER_TABS.length
+            ? tabButtonRefs.current[PAGER_TABS[targetIdx]]
+            : null;
+        if (currentBtn && targetBtn) {
+          const t = Math.min(1, Math.abs(progress));
+          const left = currentBtn.offsetLeft + (targetBtn.offsetLeft - currentBtn.offsetLeft) * t;
+          const width = currentBtn.offsetWidth + (targetBtn.offsetWidth - currentBtn.offsetWidth) * t;
+          pill.style.left = `${left}px`;
+          pill.style.width = `${width}px`;
+        }
+      }
+    }
+  };
 
   const isInteractiveTarget = (target: EventTarget | null) => {
     if (!(target instanceof HTMLElement)) return false;
@@ -873,6 +1103,11 @@ export const AudioWorkspace: React.FC<AudioWorkspaceProps> = ({
     if (isInsideSubList || subTab === 'search' || playerSheetOpen) return;
     if (e.touches.length !== 1 || isInteractiveTarget(e.target)) return;
     const touch = e.touches[0];
+    if (pagerRafRef.current !== null) {
+      cancelAnimationFrame(pagerRafRef.current);
+      pagerRafRef.current = null;
+    }
+    pagerDragXRef.current = 0;
     pagerTouchRef.current = {
       active: true,
       startX: touch.clientX,
@@ -890,10 +1125,9 @@ export const AudioWorkspace: React.FC<AudioWorkspaceProps> = ({
     const dy = touch.clientY - state.startY;
 
     if (state.axis === 'none') {
-      if (Math.abs(dx) < 10 && Math.abs(dy) < 10) return;
-      if (Math.abs(dx) > Math.abs(dy) * 1.15) {
+      if (Math.abs(dx) < 4 && Math.abs(dy) < 4) return;
+      if (Math.abs(dx) > Math.abs(dy) * 1.05) {
         state.axis = 'x';
-        setPagerDragging(true);
       } else {
         state.axis = 'y';
         state.active = false;
@@ -905,33 +1139,62 @@ export const AudioWorkspace: React.FC<AudioWorkspaceProps> = ({
       const atStart = activePagerIndex === 0 && dx > 0;
       const atEnd = activePagerIndex === PAGER_TABS.length - 1 && dx < 0;
       const clampedDx = atStart || atEnd ? dx * 0.28 : dx;
-      setPagerDragX(clampedDx);
+      pagerDragXRef.current = clampedDx;
+      if (pagerRafRef.current === null) {
+        pagerRafRef.current = requestAnimationFrame(() => {
+          pagerRafRef.current = null;
+          applyPagerTransformDirect(pagerDragXRef.current, false);
+        });
+      }
     }
   };
 
   const handlePagerTouchEnd = () => {
     const state = pagerTouchRef.current;
+    if (pagerRafRef.current !== null) {
+      cancelAnimationFrame(pagerRafRef.current);
+      pagerRafRef.current = null;
+    }
+    const finalDragX = pagerDragXRef.current;
+    pagerDragXRef.current = 0;
     if (!state.active) {
-      setPagerDragging(false);
-      setPagerDragX(0);
+      applyPagerTransformDirect(0, true);
       return;
     }
     state.active = false;
     const dt = Math.max(1, performance.now() - state.startTime);
-    const velocity = pagerDragX / dt;
+    const velocity = finalDragX / dt;
     const viewportWidth = pagerViewportRef.current?.clientWidth || 360;
-    const passedDistance = Math.abs(pagerDragX) > viewportWidth * 0.22;
-    const passedVelocity = Math.abs(velocity) > 0.42;
+    const passedDistance = Math.abs(finalDragX) > viewportWidth * 0.13;
+    const passedVelocity = Math.abs(velocity) > 0.24;
 
     if (state.axis === 'x' && (passedDistance || passedVelocity)) {
-      if (pagerDragX > 0 && activePagerIndex > 0) {
+      if (finalDragX > 0 && activePagerIndex > 0) {
+        if (pagerTrackRef.current) {
+          pagerTrackRef.current.style.transition =
+            'transform 240ms cubic-bezier(0.22, 1, 0.36, 1)';
+        }
+        if (pillRef.current) {
+          pillRef.current.style.transition =
+            'left 240ms cubic-bezier(0.22, 1, 0.36, 1), width 240ms cubic-bezier(0.22, 1, 0.36, 1)';
+        }
         setSubTab(PAGER_TABS[activePagerIndex - 1]);
-      } else if (pagerDragX < 0 && activePagerIndex < PAGER_TABS.length - 1) {
+        return;
+      }
+      if (finalDragX < 0 && activePagerIndex < PAGER_TABS.length - 1) {
+        if (pagerTrackRef.current) {
+          pagerTrackRef.current.style.transition =
+            'transform 240ms cubic-bezier(0.22, 1, 0.36, 1)';
+        }
+        if (pillRef.current) {
+          pillRef.current.style.transition =
+            'left 240ms cubic-bezier(0.22, 1, 0.36, 1), width 240ms cubic-bezier(0.22, 1, 0.36, 1)';
+        }
         setSubTab(PAGER_TABS[activePagerIndex + 1]);
+        return;
       }
     }
-    setPagerDragging(false);
-    setPagerDragX(0);
+    applyPagerTransformDirect(0, true);
   };
 
   const handleSubListTouchStart = (e: React.TouchEvent<HTMLDivElement>) => {
@@ -947,15 +1210,33 @@ export const AudioWorkspace: React.FC<AudioWorkspaceProps> = ({
     const t = e.changedTouches[0];
     const dx = t.clientX - s.startX;
     const dy = t.clientY - s.startY;
-    if (dx > 75 && dx > Math.abs(dy) * 1.35) {
+    if (dx > 48 && dx > Math.abs(dy) * 1.15) {
       handleBackFromSubList();
     }
+  };
+
+  const applyMiniTransformDirect = (dragY: number, animate: boolean) => {
+    const bar = miniBarRef.current;
+    if (!bar) return;
+    bar.style.transition = animate ? 'transform 200ms cubic-bezier(0.22, 1, 0.36, 1)' : 'none';
+    bar.style.transform = `translate3d(0, ${dragY}px, 0)`;
   };
 
   const handleMiniTouchStart = (e: React.TouchEvent<HTMLDivElement>) => {
     if (e.touches.length !== 1) return;
     const t = e.touches[0];
-    miniTouchRef.current = { active: true, startX: t.clientX, startY: t.clientY, axis: 'none' };
+    if (miniRafRef.current !== null) {
+      cancelAnimationFrame(miniRafRef.current);
+      miniRafRef.current = null;
+    }
+    miniDragYRef.current = 0;
+    miniTouchRef.current = {
+      active: true,
+      startX: t.clientX,
+      startY: t.clientY,
+      startTime: performance.now(),
+      axis: 'none',
+    };
   };
 
   const handleMiniTouchMove = (e: React.TouchEvent<HTMLDivElement>) => {
@@ -965,10 +1246,9 @@ export const AudioWorkspace: React.FC<AudioWorkspaceProps> = ({
     const dx = t.clientX - s.startX;
     const dy = t.clientY - s.startY;
     if (s.axis === 'none') {
-      if (Math.abs(dy) < 8 && Math.abs(dx) < 8) return;
-      if (dy < -8 && Math.abs(dy) > Math.abs(dx) * 1.1) {
+      if (Math.abs(dy) < 5 && Math.abs(dx) < 5) return;
+      if (dy < -5 && Math.abs(dy) > Math.abs(dx) * 1.05) {
         s.axis = 'y';
-        setMiniDragging(true);
       } else {
         s.axis = 'x';
         s.active = false;
@@ -976,19 +1256,48 @@ export const AudioWorkspace: React.FC<AudioWorkspaceProps> = ({
       }
     }
     if (s.axis === 'y') {
-      setMiniDragY(Math.max(-140, Math.min(0, dy)));
+      miniDragYRef.current = Math.max(-140, Math.min(0, dy));
+      if (miniRafRef.current === null) {
+        miniRafRef.current = requestAnimationFrame(() => {
+          miniRafRef.current = null;
+          applyMiniTransformDirect(miniDragYRef.current, false);
+        });
+      }
     }
   };
 
   const handleMiniTouchEnd = () => {
     const s = miniTouchRef.current;
-    if (s.active && s.axis === 'y' && miniDragY < -40) {
+    if (miniRafRef.current !== null) {
+      cancelAnimationFrame(miniRafRef.current);
+      miniRafRef.current = null;
+    }
+    const finalY = miniDragYRef.current;
+    miniDragYRef.current = 0;
+    const dt = Math.max(1, performance.now() - s.startTime);
+    const velocityY = finalY / dt;
+    if (s.active && s.axis === 'y' && (finalY < -26 || velocityY < -0.22)) {
+      s.active = false;
       setShowArtControls(true);
       setPlayerSheetOpen(true);
+      return;
     }
     s.active = false;
-    setMiniDragging(false);
-    setMiniDragY(0);
+    applyMiniTransformDirect(0, true);
+  };
+
+  const applySheetTransformDirect = (dragY: number, animate: boolean) => {
+    const panel = sheetPanelRef.current;
+    if (panel) {
+      panel.style.transition = animate
+        ? 'transform 240ms cubic-bezier(0.22, 1, 0.36, 1), background-color 450ms ease'
+        : 'none';
+      panel.style.transform = `translate3d(0, ${dragY}px, 0)`;
+    }
+    const backdrop = sheetBackdropRef.current;
+    if (backdrop) {
+      backdrop.style.opacity = String(Math.max(0, 0.72 * (1 - dragY / 420)));
+    }
   };
 
   const handleSheetTouchStart = (e: React.TouchEvent<HTMLDivElement>) => {
@@ -996,6 +1305,11 @@ export const AudioWorkspace: React.FC<AudioWorkspaceProps> = ({
     const target = e.target as HTMLElement | null;
     if (target?.closest('[data-sheet-no-drag="true"], .steady-drag')) return;
     const t = e.touches[0];
+    if (sheetRafRef.current !== null) {
+      cancelAnimationFrame(sheetRafRef.current);
+      sheetRafRef.current = null;
+    }
+    sheetDragYRef.current = 0;
     sheetTouchRef.current = {
       active: true,
       startX: t.clientX,
@@ -1013,10 +1327,9 @@ export const AudioWorkspace: React.FC<AudioWorkspaceProps> = ({
     const dy = t.clientY - s.startY;
 
     if (s.axis === 'none') {
-      if (Math.abs(dy) < 8 && Math.abs(dx) < 8) return;
-      if (dy > 8 && dy > Math.abs(dx) * 1.1) {
+      if (Math.abs(dy) < 5 && Math.abs(dx) < 5) return;
+      if (dy > 5 && dy > Math.abs(dx) * 1.05) {
         s.axis = 'y';
-        setSheetDragging(true);
       } else {
         s.axis = 'x';
         s.active = false;
@@ -1025,26 +1338,53 @@ export const AudioWorkspace: React.FC<AudioWorkspaceProps> = ({
     }
 
     if (s.axis === 'y') {
-      setSheetDragY(Math.max(0, dy));
+      sheetDragYRef.current = Math.max(0, dy);
+      if (sheetRafRef.current === null) {
+        sheetRafRef.current = requestAnimationFrame(() => {
+          sheetRafRef.current = null;
+          applySheetTransformDirect(sheetDragYRef.current, false);
+        });
+      }
     }
   };
 
   const handleSheetTouchEnd = () => {
     const s = sheetTouchRef.current;
+    if (sheetRafRef.current !== null) {
+      cancelAnimationFrame(sheetRafRef.current);
+      sheetRafRef.current = null;
+    }
+    const finalY = sheetDragYRef.current;
+    sheetDragYRef.current = 0;
     if (!s.active) {
-      setSheetDragging(false);
-      setSheetDragY(0);
+      applySheetTransformDirect(0, true);
       return;
     }
     s.active = false;
     const dt = Math.max(1, performance.now() - s.startTime);
-    const velocityY = sheetDragY / dt;
-    if (s.axis === 'y' && (sheetDragY > 110 || velocityY > 0.55)) {
+    const velocityY = finalY / dt;
+    if (s.axis === 'y' && (finalY > 76 || velocityY > 0.35)) {
       setPlayerSheetOpen(false);
+      return;
     }
-    setSheetDragging(false);
-    setSheetDragY(0);
+    applySheetTransformDirect(0, true);
   };
+
+  const handleSongRowTap = useCallback(
+    (entryId: string, isActive: boolean, listIds: string[]) => {
+      if (isActive) {
+        setShowArtControls(true);
+        setPlayerSheetOpen(true);
+      } else {
+        onPlayTrack(entryId, listIds);
+      }
+    },
+    [onPlayTrack]
+  );
+
+  const handleOpenActionTrack = useCallback((entry: DeviceFileEntry) => {
+    setActionTrack(entry);
+  }, []);
 
   const renderSongRow = (
     entry: DeviceFileEntry,
@@ -1053,8 +1393,7 @@ export const AudioWorkspace: React.FC<AudioWorkspaceProps> = ({
   ) => {
     const meta = getMeta(entry);
     const isActive = currentTrackId === entry.id;
-    const playedAgo = showPlayedAt && meta.lastPlayedAt > 0 ? formatPlayedAgo(meta.lastPlayedAt) : '';
-    const resolvedYear = resolveAudioYear(entry, meta).year;
+    const resolvedYear = sortState.field === 'year' ? resolveAudioYear(entry, meta).year : 0;
     const secondaryCue =
       sortState.field === 'folder' && !(subTab === 'folders' && selectedFolder !== null)
         ? entry.folderPath
@@ -1071,143 +1410,26 @@ export const AudioWorkspace: React.FC<AudioWorkspaceProps> = ({
                 : '';
 
     return (
-      <div
+      <SongRow
         key={entry.id}
-        className={`lightweight-row flex min-h-[64px] items-center gap-3 px-4 py-2 transition-colors ${
-          isActive
-            ? ''
-            : wallpaperActive
-              ? 'hover:bg-white/10'
-              : 'hover:bg-zinc-900/60'
-        }`}
-        style={isActive ? { backgroundColor: theme.accentRowBg } : undefined}
-      >
-        <button
-          type="button"
-          onClick={() => {
-            if (isActive) {
-              setShowArtControls(true);
-              setPlayerSheetOpen(true);
-            } else {
-              onPlayTrack(entry.id, listIds);
-            }
-          }}
-          className="flex min-w-0 flex-1 items-center gap-3.5 text-left focus:outline-none"
-        >
-          <div className="relative flex h-12 w-12 shrink-0 items-center justify-center overflow-hidden rounded-xl border border-white/10 bg-zinc-900/80 shadow-sm">
-            {!ignoreTrackArt && meta.coverUrl ? (
-              <img
-                src={meta.coverUrl}
-                alt={meta.title}
-                referrerPolicy="no-referrer"
-                className="h-full w-full object-cover"
-              />
-            ) : (
-              <Music
-                className={`h-5 w-5 ${isActive ? 'opacity-30' : 'text-zinc-500'}`}
-                style={isActive ? { color: theme.accentLight } : undefined}
-              />
-            )}
-            {isActive && (
-              <span
-                aria-hidden="true"
-                className="absolute inset-0 flex items-end justify-center gap-[3px] bg-black/50 pb-2.5"
-              >
-                <span
-                  className={`w-[3px] rounded-full ${
-                    isPlaying ? 'h-4 eq-bar-1' : 'h-2 opacity-80'
-                  }`}
-                  style={{ backgroundColor: theme.accentLight }}
-                />
-                <span
-                  className={`w-[3px] rounded-full ${
-                    isPlaying ? 'h-5 eq-bar-2' : 'h-3.5 opacity-80'
-                  }`}
-                  style={{ backgroundColor: theme.accentGradientFrom }}
-                />
-                <span
-                  className={`w-[3px] rounded-full ${
-                    isPlaying ? 'h-3.5 eq-bar-3' : 'h-1.5 opacity-80'
-                  }`}
-                  style={{ backgroundColor: theme.accentGradientTo }}
-                />
-              </span>
-            )}
-          </div>
-
-          <div className="min-w-0 flex-1">
-            <div className="flex items-center gap-1.5">
-              <p
-                className={`truncate text-[15px] font-medium ${isActive ? '' : 'text-white'}`}
-                style={isActive ? { color: theme.accentLight } : undefined}
-              >
-                {meta.title}
-              </p>
-              {isAudiobookDuration(meta.duration) && (
-                <span
-                  className="shrink-0 rounded border px-1.5 py-0.5 font-mono text-[9px] font-semibold uppercase tracking-wider"
-                  style={{
-                    borderColor: theme.accentBorder,
-                    backgroundColor: theme.accentSoftBg,
-                    color: theme.accentLight,
-                  }}
-                >
-                  Audiobook
-                </span>
-              )}
-            </div>
-            <p className="truncate text-xs text-zinc-300/80">
-              {meta.artist}
-              {meta.album ? ` · ${meta.album}` : ''}
-              {meta.genre ? ` · ${meta.genre}` : ''}
-            </p>
-          </div>
-        </button>
-
-        <div className="shrink-0 text-right">
-          {playedAgo ? (
-            <>
-              <p className="font-mono text-[11px] font-medium" style={{ color: theme.accentLight }}>
-                {playedAgo}
-              </p>
-              <p className="font-mono text-[10px] text-zinc-400">
-                {meta.playCount > 0 ? `${meta.playCount}×` : ''}
-                {meta.playCount > 0 && meta.duration > 0 ? ' · ' : ''}
-                {meta.duration > 0 ? formatDuration(meta.duration) : ''}
-              </p>
-            </>
-          ) : secondaryCue ? (
-            <>
-              <p className="font-mono text-[11px] font-medium" style={{ color: theme.accentLight }}>
-                {secondaryCue}
-              </p>
-              <p className="font-mono text-[10px] text-zinc-400">
-                {meta.duration > 0 ? formatDuration(meta.duration) : entry.extension.toUpperCase()}
-              </p>
-            </>
-          ) : (
-            <>
-              <p className="font-mono text-xs text-zinc-200/90">
-                {meta.duration > 0 ? formatDuration(meta.duration) : entry.extension.toUpperCase()}
-              </p>
-              {(meta.addedAt > 0 || entry.lastModified > 0) && (
-                <p className="font-mono text-[10px] text-zinc-400">
-                  {formatShortAddedDate(meta.addedAt || entry.lastModified)}
-                </p>
-              )}
-            </>
-          )}
-        </div>
-
-        <button
-          type="button"
-          onClick={() => setActionTrack(entry)}
-          aria-label={`Options for ${meta.title}`}
-          className="flex min-h-[44px] min-w-[44px] shrink-0 items-center justify-center rounded-full text-zinc-300 hover:bg-white/10 hover:text-white"
-        >
-          <MoreHorizontal className="h-5 w-5" />
-        </button>
-      </div>
+        entry={entry}
+        meta={meta}
+        listIds={listIds}
+        isActive={isActive}
+        isRowPlaying={isActive && isPlaying}
+        accentLight={theme.accentLight}
+        accentGradientFrom={theme.accentGradientFrom}
+        accentGradientTo={theme.accentGradientTo}
+        accentBorder={theme.accentBorder}
+        accentSoftBg={theme.accentSoftBg}
+        accentRowBg={theme.accentRowBg}
+        wallpaperActive={wallpaperActive}
+        ignoreTrackArt={ignoreTrackArt}
+        showPlayedAt={showPlayedAt}
+        secondaryCue={secondaryCue}
+        onRowTap={handleSongRowTap}
+        onOpenOptions={handleOpenActionTrack}
+      />
     );
   };
 
@@ -1336,15 +1558,16 @@ export const AudioWorkspace: React.FC<AudioWorkspaceProps> = ({
           <div className="relative flex shrink-0 items-center gap-1">
             {/* Animated Gliding Wallpaper-Adaptive Pill Indicator */}
             <div
+              ref={pillRef}
               aria-hidden="true"
-              className={`pointer-events-none absolute top-0 bottom-0 rounded-full shadow-md ${
-                pagerDragging ? '' : 'transition-all duration-300 ease-out'
-              }`}
+              className="pointer-events-none absolute top-0 bottom-0 rounded-full shadow-md"
               style={{
-                left: animatedPillMetrics.left,
-                width: animatedPillMetrics.width,
-                opacity: animatedPillMetrics.width > 0 && subTab !== 'search' ? 1 : 0,
+                left: pillMetrics.left,
+                width: pillMetrics.width,
+                opacity: pillMetrics.width > 0 && subTab !== 'search' ? 1 : 0,
                 backgroundImage: accentGradient,
+                transition:
+                  'left 240ms cubic-bezier(0.22, 1, 0.36, 1), width 240ms cubic-bezier(0.22, 1, 0.36, 1)',
               }}
             />
 
@@ -1415,7 +1638,7 @@ export const AudioWorkspace: React.FC<AudioWorkspaceProps> = ({
           <button
             type="button"
             onClick={() => onOpenWorkspace('pdf')}
-            className="flex min-h-[34px] shrink-0 items-center gap-1.5 rounded-full border border-white/15 bg-black/35 px-3 text-xs font-medium text-zinc-100 backdrop-blur-sm transition-colors hover:bg-white/15 whitespace-nowrap"
+            className="flex min-h-[34px] shrink-0 items-center gap-1.5 rounded-full border border-white/15 bg-black/75 px-3 text-xs font-medium text-zinc-100 transition-colors hover:bg-white/15 whitespace-nowrap"
           >
             <FileText className="h-3.5 w-3.5 text-rose-400" />
             <span>PDF</span>
@@ -1427,7 +1650,7 @@ export const AudioWorkspace: React.FC<AudioWorkspaceProps> = ({
           <button
             type="button"
             onClick={() => setShowLinksSheet(true)}
-            className="flex min-h-[34px] shrink-0 items-center gap-1.5 rounded-full border border-white/15 bg-black/35 px-3 text-xs font-medium text-zinc-100 backdrop-blur-sm transition-colors hover:bg-white/15 whitespace-nowrap"
+            className="flex min-h-[34px] shrink-0 items-center gap-1.5 rounded-full border border-white/15 bg-black/75 px-3 text-xs font-medium text-zinc-100 transition-colors hover:bg-white/15 whitespace-nowrap"
           >
             <Link2 className="h-3.5 w-3.5 text-sky-400" />
             <span>Links</span>
@@ -1443,7 +1666,7 @@ export const AudioWorkspace: React.FC<AudioWorkspaceProps> = ({
         <div className="steady-scroll flex flex-1 flex-col items-center justify-center overflow-y-auto px-6 pb-24 text-center">
           <div
             className={`max-w-md space-y-4 rounded-2xl border border-zinc-800/80 p-6 ${
-              wallpaperActive ? 'bg-black/50 backdrop-blur-md' : 'bg-zinc-950/90'
+              wallpaperActive ? 'bg-black/80' : 'bg-zinc-950/90'
             }`}
           >
             <div
@@ -1514,8 +1737,8 @@ export const AudioWorkspace: React.FC<AudioWorkspaceProps> = ({
         >
           <div className="mx-auto max-w-3xl">
             <div
-              className={`sticky top-0 z-10 border-b border-zinc-800/70 px-4 py-3 backdrop-blur-md ${
-                wallpaperActive ? 'bg-black/45' : 'bg-[#0b0b0e]/95'
+              className={`sticky top-0 z-10 border-b border-zinc-800/70 px-4 py-3 ${
+                wallpaperActive ? 'bg-black/80' : 'bg-[#0b0b0e]/95'
               }`}
             >
               <div className="flex items-center gap-2 rounded-xl border border-zinc-800 bg-zinc-950 px-3">
@@ -1541,12 +1764,7 @@ export const AudioWorkspace: React.FC<AudioWorkspaceProps> = ({
               </div>
             </div>
             <div className="divide-y divide-zinc-900">
-              {visibleSongs.map((e) =>
-                renderSongRow(
-                  e,
-                  visibleSongs.map((s) => s.id)
-                )
-              )}
+              {visibleSongs.map((e) => renderSongRow(e, visibleSongIds))}
             </div>
           </div>
         </div>
@@ -1560,8 +1778,8 @@ export const AudioWorkspace: React.FC<AudioWorkspaceProps> = ({
         >
           <div className="flex flex-col">
             <div
-              className={`sticky top-0 z-20 border-b border-zinc-800/70 px-4 py-3 backdrop-blur-md ${
-                wallpaperActive ? 'bg-black/45' : 'bg-[#0b0b0e]/95'
+              className={`sticky top-0 z-20 border-b border-zinc-800/70 px-4 py-3 ${
+                wallpaperActive ? 'bg-black/80' : 'bg-[#0b0b0e]/95'
               }`}
             >
               <div className="flex items-center justify-between gap-3">
@@ -1637,10 +1855,7 @@ export const AudioWorkspace: React.FC<AudioWorkspaceProps> = ({
                     onClick={() => {
                       if (visibleSongs.length === 0) return;
                       const rnd = visibleSongs[Math.floor(Math.random() * visibleSongs.length)];
-                      onPlayTrack(
-                        rnd.id,
-                        visibleSongs.map((s) => s.id)
-                      );
+                      onPlayTrack(rnd.id, visibleSongIds);
                     }}
                     aria-label="Shuffle play"
                     className="flex min-h-[44px] min-w-[44px] items-center justify-center rounded-full text-zinc-300 hover:bg-zinc-800 hover:text-white"
@@ -1686,11 +1901,7 @@ export const AudioWorkspace: React.FC<AudioWorkspaceProps> = ({
                 </p>
               ) : (
                 visibleSongs.map((entry) =>
-                  renderSongRow(
-                    entry,
-                    visibleSongs.map((s) => s.id),
-                    activeFilter === 'recent-played'
-                  )
+                  renderSongRow(entry, visibleSongIds, activeFilter === 'recent-played')
                 )
               )}
             </div>
@@ -1707,10 +1918,11 @@ export const AudioWorkspace: React.FC<AudioWorkspaceProps> = ({
           className="relative flex-1 overflow-hidden"
         >
           <div
+            ref={pagerTrackRef}
             className="flex h-full w-full will-change-transform"
             style={{
-              transform: `translate3d(calc(-${activePagerIndex * 100}% + ${pagerDragX}px), 0, 0)`,
-              transition: pagerDragging ? 'none' : 'transform 300ms cubic-bezier(0.22, 1, 0.36, 1)',
+              transform: `translate3d(-${activePagerIndex * 100}%, 0, 0)`,
+              transition: 'transform 240ms cubic-bezier(0.22, 1, 0.36, 1)',
             }}
           >
             {/* SLIDE 0: Videos */}
@@ -1719,6 +1931,7 @@ export const AudioWorkspace: React.FC<AudioWorkspaceProps> = ({
                 currentEntry ? 'pb-24' : 'pb-6'
               }`}
             >
+              {Math.abs(activePagerIndex - 0) <= 1 && (
               <div className="mx-auto max-w-3xl">
                 <div className="flex flex-wrap items-center justify-between gap-2 border-b border-white/10 px-4 py-3">
                   <div>
@@ -1825,6 +2038,7 @@ export const AudioWorkspace: React.FC<AudioWorkspaceProps> = ({
                   </div>
                 )}
               </div>
+              )}
             </div>
 
             {/* SLIDE 1: Songs */}
@@ -1833,6 +2047,7 @@ export const AudioWorkspace: React.FC<AudioWorkspaceProps> = ({
                 currentEntry ? 'pb-24' : 'pb-6'
               }`}
             >
+              {Math.abs(activePagerIndex - 1) <= 1 && (
               <div className="mx-auto max-w-3xl">
                 {audioEntries.length === 0 ? (
                   <div className="px-6 py-16 text-center">
@@ -1881,9 +2096,8 @@ export const AudioWorkspace: React.FC<AudioWorkspaceProps> = ({
                           data-horizontal-shelf="true"
                           className="no-scrollbar flex gap-2.5 overflow-x-auto pb-0.5"
                         >
-                          {recentlyPlayedTracks.slice(0, 10).map(({ entry, meta }) => {
+                          {recentShelfTracks.map(({ entry, meta }) => {
                             const isActive = currentTrackId === entry.id;
-                            const recentQueueIds = recentlyPlayedTracks.map((r) => r.entry.id);
                             return (
                               <button
                                 key={`recent-card-${entry.id}`}
@@ -1893,14 +2107,14 @@ export const AudioWorkspace: React.FC<AudioWorkspaceProps> = ({
                                     setShowArtControls(true);
                                     setPlayerSheetOpen(true);
                                   } else {
-                                    onPlayTrack(entry.id, recentQueueIds);
+                                    onPlayTrack(entry.id, recentlyPlayedIds);
                                   }
                                 }}
                                 className={`group flex w-28 shrink-0 flex-col rounded-2xl border p-2 text-left transition-colors ${
                                   isActive
                                     ? ''
                                     : wallpaperActive
-                                      ? 'border-white/15 bg-black/45 backdrop-blur-sm hover:bg-black/65'
+                                      ? 'border-white/15 bg-black/75 hover:bg-black/85'
                                       : 'border-zinc-800/80 bg-zinc-900/80 hover:bg-zinc-900'
                                 }`}
                                 style={
@@ -1917,6 +2131,8 @@ export const AudioWorkspace: React.FC<AudioWorkspaceProps> = ({
                                     <img
                                       src={meta.coverUrl}
                                       alt={meta.title}
+                                      loading="lazy"
+                                      decoding="async"
                                       referrerPolicy="no-referrer"
                                       className="h-full w-full object-cover transition-transform group-hover:scale-105"
                                     />
@@ -1926,7 +2142,7 @@ export const AudioWorkspace: React.FC<AudioWorkspaceProps> = ({
                                     </div>
                                   )}
                                   <span
-                                    className="absolute bottom-1.5 right-1.5 flex h-6 w-6 items-center justify-center rounded-full bg-black/70 backdrop-blur-sm"
+                                    className="absolute bottom-1.5 right-1.5 flex h-6 w-6 items-center justify-center rounded-full bg-black/80"
                                     style={{ color: theme.accentLight }}
                                   >
                                     {isActive && isPlaying ? (
@@ -1954,15 +2170,11 @@ export const AudioWorkspace: React.FC<AudioWorkspaceProps> = ({
                       </section>
                     )}
 
-                    {visibleSongs.map((entry) =>
-                      renderSongRow(
-                        entry,
-                        visibleSongs.map((s) => s.id)
-                      )
-                    )}
+                    {visibleSongs.map((entry) => renderSongRow(entry, visibleSongIds))}
                   </>
                 )}
               </div>
+              )}
             </div>
 
             {/* SLIDE 2: Audiobooks (Everything uploaded >15 min auto-leveled here) */}
@@ -1971,10 +2183,11 @@ export const AudioWorkspace: React.FC<AudioWorkspaceProps> = ({
                 currentEntry ? 'pb-24' : 'pb-6'
               }`}
             >
+              {Math.abs(activePagerIndex - 2) <= 1 && (
               <div className="mx-auto max-w-3xl">
                 <div
-                  className={`sticky top-0 z-10 flex flex-wrap items-center justify-between gap-2 border-b border-white/10 px-4 py-3 backdrop-blur-md ${
-                    wallpaperActive ? 'bg-black/45' : 'bg-[#0b0b0e]/95'
+                  className={`sticky top-0 z-10 flex flex-wrap items-center justify-between gap-2 border-b border-white/10 px-4 py-3 ${
+                    wallpaperActive ? 'bg-black/80' : 'bg-[#0b0b0e]/95'
                   }`}
                 >
                   <div className="flex items-center gap-2.5">
@@ -2077,7 +2290,7 @@ export const AudioWorkspace: React.FC<AudioWorkspaceProps> = ({
                         <div
                           className={`rounded-2xl border p-4 shadow-lg ${
                             wallpaperActive
-                              ? 'bg-black/55 backdrop-blur-md'
+                              ? 'bg-black/80'
                               : 'bg-gradient-to-br from-zinc-900/95 via-zinc-900/95 to-zinc-950'
                           }`}
                           style={{ borderColor: theme.accentBorder }}
@@ -2340,6 +2553,7 @@ export const AudioWorkspace: React.FC<AudioWorkspaceProps> = ({
                   </div>
                 )}
               </div>
+              )}
             </div>
 
             {/* SLIDE 3: Recent */}
@@ -2348,10 +2562,11 @@ export const AudioWorkspace: React.FC<AudioWorkspaceProps> = ({
                 currentEntry ? 'pb-24' : 'pb-6'
               }`}
             >
+              {Math.abs(activePagerIndex - 3) <= 1 && (
               <div className="mx-auto max-w-3xl">
                 <div
-                  className={`sticky top-0 z-10 flex flex-wrap items-center justify-between gap-2 border-b border-white/10 px-4 py-3 backdrop-blur-md ${
-                    wallpaperActive ? 'bg-black/45' : 'bg-[#0b0b0e]/95'
+                  className={`sticky top-0 z-10 flex flex-wrap items-center justify-between gap-2 border-b border-white/10 px-4 py-3 ${
+                    wallpaperActive ? 'bg-black/80' : 'bg-[#0b0b0e]/95'
                   }`}
                 >
                   <div className="flex items-center gap-2.5">
@@ -2437,22 +2652,20 @@ export const AudioWorkspace: React.FC<AudioWorkspaceProps> = ({
                 ) : (
                   <div className="divide-y divide-white/5">
                     {recentlyPlayedTracks.map(({ entry }) =>
-                      renderSongRow(
-                        entry,
-                        recentlyPlayedTracks.map((r) => r.entry.id),
-                        true
-                      )
+                      renderSongRow(entry, recentlyPlayedIds, true)
                     )}
                   </div>
                 )}
               </div>
+              )}
             </div>
-            {/* SLIDE 3: Playlists (Library Home Screen) */}
+            {/* SLIDE 4: Playlists (Library Home Screen) */}
             <div
               className={`steady-scroll h-full w-full shrink-0 overflow-y-auto ${
                 currentEntry ? 'pb-24' : 'pb-6'
               }`}
             >
+              {Math.abs(activePagerIndex - 4) <= 1 && (
               <div className="mx-auto max-w-3xl divide-y divide-zinc-900/70">
               <div className="py-1">
                 {[
@@ -2741,14 +2954,16 @@ export const AudioWorkspace: React.FC<AudioWorkspaceProps> = ({
                 )}
               </div>
               </div>
+              )}
             </div>
 
-            {/* SLIDE 4: Folders (Warm orange folder tiles & right-aligned song counts) */}
+            {/* SLIDE 5: Folders (Warm orange folder tiles & right-aligned song counts) */}
             <div
               className={`steady-scroll h-full w-full shrink-0 overflow-y-auto ${
                 currentEntry ? 'pb-24' : 'pb-6'
               }`}
             >
+              {Math.abs(activePagerIndex - 5) <= 1 && (
               <div className="mx-auto max-w-3xl">
                 <div className="flex flex-wrap items-center justify-between gap-2 border-b border-zinc-800/80 px-5 py-4">
                   <div>
@@ -2826,14 +3041,16 @@ export const AudioWorkspace: React.FC<AudioWorkspaceProps> = ({
                   })}
                 </div>
               </div>
+              )}
             </div>
 
-            {/* SLIDE 5: Artists */}
+            {/* SLIDE 6: Artists */}
             <div
               className={`steady-scroll h-full w-full shrink-0 overflow-y-auto ${
                 currentEntry ? 'pb-24' : 'pb-6'
               }`}
             >
+              {Math.abs(activePagerIndex - 6) <= 1 && (
               <div className="mx-auto max-w-3xl divide-y divide-zinc-900/80">
                 {artistsList.map(([artist, list]) => {
                   const thumb = !ignoreTrackArt
@@ -2874,14 +3091,16 @@ export const AudioWorkspace: React.FC<AudioWorkspaceProps> = ({
                   );
                 })}
               </div>
+              )}
             </div>
 
-            {/* SLIDE 6: Albums */}
+            {/* SLIDE 7: Albums */}
             <div
               className={`steady-scroll h-full w-full shrink-0 overflow-y-auto ${
                 currentEntry ? 'pb-24' : 'pb-6'
               }`}
             >
+              {Math.abs(activePagerIndex - 7) <= 1 && (
               <div className="mx-auto max-w-3xl divide-y divide-zinc-900/80">
                 {albumsList.map(([album, list]) => {
                   const thumb = !ignoreTrackArt
@@ -2922,14 +3141,16 @@ export const AudioWorkspace: React.FC<AudioWorkspaceProps> = ({
                   );
                 })}
               </div>
+              )}
             </div>
 
-            {/* SLIDE 7: Queue */}
+            {/* SLIDE 8: Queue */}
             <div
               className={`steady-scroll h-full w-full shrink-0 overflow-y-auto ${
                 currentEntry ? 'pb-24' : 'pb-6'
               }`}
             >
+              {Math.abs(activePagerIndex - 8) <= 1 && (
               <div className="mx-auto max-w-3xl">
                 <div className="flex items-center justify-between border-b border-zinc-800/80 px-5 py-3.5">
                   <div>
@@ -3027,6 +3248,7 @@ export const AudioWorkspace: React.FC<AudioWorkspaceProps> = ({
                   </div>
                 )}
               </div>
+              )}
             </div>
           </div>
         </div>
@@ -3035,18 +3257,19 @@ export const AudioWorkspace: React.FC<AudioWorkspaceProps> = ({
       {/* Dynamic Artwork-Tinted Floating Mini-Player Bar (Tap or Swipe Up to Expand) */}
       {currentEntry && currentMeta && !playerSheetOpen && (
         <div
+          ref={miniBarRef}
           onTouchStart={handleMiniTouchStart}
           onTouchMove={handleMiniTouchMove}
           onTouchEnd={handleMiniTouchEnd}
           onTouchCancel={handleMiniTouchEnd}
-          className="pointer-events-none fixed inset-x-0 bottom-16 z-30 px-3 lg:bottom-4 lg:left-64"
+          className="pointer-events-none fixed inset-x-0 bottom-16 z-30 px-3 will-change-transform lg:bottom-4 lg:left-64"
           style={{
-            transform: `translate3d(0, ${miniDragY}px, 0)`,
-            transition: miniDragging ? 'none' : 'transform 220ms cubic-bezier(0.22, 1, 0.36, 1)',
+            transform: 'translate3d(0, 0px, 0)',
+            transition: 'transform 200ms cubic-bezier(0.22, 1, 0.36, 1)',
           }}
         >
           <div
-            className="pointer-events-auto mx-auto flex max-w-3xl items-center justify-between gap-2.5 rounded-2xl border px-3 py-2 shadow-2xl backdrop-blur-xl transition-colors duration-500"
+            className="pointer-events-auto mx-auto flex max-w-3xl items-center justify-between gap-2.5 rounded-2xl border px-3 py-2 shadow-2xl transition-colors duration-300"
             style={{
               backgroundColor: effectivePalette.miniBg,
               borderColor: wallpaperActive ? theme.accentBorder : effectivePalette.subtleBorder,
@@ -3142,27 +3365,28 @@ export const AudioWorkspace: React.FC<AudioWorkspaceProps> = ({
         >
           {/* Dimmed backdrop that reveals the library underneath as you drag the sheet down */}
           <div
+            ref={sheetBackdropRef}
             aria-hidden="true"
             onClick={() => setPlayerSheetOpen(false)}
             className="absolute inset-0 bg-black transition-opacity"
             style={{
-              opacity: Math.max(0, 0.72 * (1 - sheetDragY / 420)),
+              opacity: 0.72,
             }}
           />
 
           <div
+            ref={sheetPanelRef}
             onTouchStart={handleSheetTouchStart}
             onTouchMove={handleSheetTouchMove}
             onTouchEnd={handleSheetTouchEnd}
             onTouchCancel={handleSheetTouchEnd}
-            className="relative flex h-[96dvh] w-full flex-col overflow-hidden rounded-t-3xl shadow-2xl transition-colors duration-500 sm:mx-auto sm:mb-4 sm:h-[92dvh] sm:max-w-lg sm:rounded-3xl"
+            className="relative flex h-[96dvh] w-full flex-col overflow-hidden rounded-t-3xl shadow-2xl will-change-transform sm:mx-auto sm:mb-4 sm:h-[92dvh] sm:max-w-lg sm:rounded-3xl"
             style={{
               backgroundColor: effectivePalette.bg,
               color: effectivePalette.text,
-              transform: `translate3d(0, ${sheetDragY}px, 0)`,
-              transition: sheetDragging
-                ? 'none'
-                : 'transform 280ms cubic-bezier(0.22, 1, 0.36, 1), background-color 450ms ease',
+              transform: 'translate3d(0, 0px, 0)',
+              transition:
+                'transform 240ms cubic-bezier(0.22, 1, 0.36, 1), background-color 450ms ease',
             }}
           >
             {fullBleedArt ? (
