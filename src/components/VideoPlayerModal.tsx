@@ -6,7 +6,9 @@ import {
   Cast,
   Check,
   ChevronRight,
+  ExternalLink,
   Headphones,
+  Loader2,
   Lock,
   Maximize,
   Minimize2,
@@ -31,6 +33,15 @@ import {
 } from 'lucide-react';
 import { DeviceFileEntry } from '../types';
 import { formatBytes, formatDuration, resolveEntryFile } from '../lib/fileSystem';
+import {
+  HardwareAccelerationStatus,
+  openNativeVideoExternal,
+  requestVideoHardwareAcceleration,
+} from '../lib/nativeStorage';
+import {
+  configureNativeMediaController,
+  NativeMediaControllerStatus,
+} from '../lib/mediaNotification';
 import { loadVideoSubtitles, saveVideoSubtitles } from '../lib/storage';
 import {
   detectSubtitleFormat,
@@ -111,6 +122,12 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
   const [backgroundAudioMode, setBackgroundAudioMode] = useState(false);
   const [shutterFlash, setShutterFlash] = useState(false);
   const [toastMsg, setToastMsg] = useState<string | null>(null);
+  const [isBuffering, setIsBuffering] = useState(false);
+  const [playbackError, setPlaybackError] = useState<string | null>(null);
+  const [videoDims, setVideoDims] = useState<{ w: number; h: number }>({ w: 0, h: 0 });
+  const [hwAccelStatus, setHwAccelStatus] = useState<HardwareAccelerationStatus | null>(null);
+  const [mediaControllerStatus, setMediaControllerStatus] = useState<NativeMediaControllerStatus | null>(null);
+  const lastTimeUpdateRef = useRef(0);
 
   // Sheets / Modals inside player
   const [activeSheet, setActiveSheet] = useState<
@@ -211,7 +228,7 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
     };
   }, [scheduleHudAutoHide]);
 
-  // Load video blob URL
+  // Stream local/native 4K videos directly without loading gigabytes into JS Blob RAM
   useEffect(() => {
     let active = true;
     let objUrl: string | null = null;
@@ -224,20 +241,79 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
     setIsPlaying(true);
     setActiveSheet(null);
     setSubtitleDelaySec(0);
-    void resolveEntryFile(entry).then((file) => {
-      if (!active) return;
-      if (!file) {
-        showPlayerToast('Unable to read video file from storage');
-        return;
-      }
-      objUrl = URL.createObjectURL(file);
-      setVideoUrl(objUrl);
+    setIsBuffering(false);
+    setPlaybackError(null);
+    setVideoDims({
+      w: entry.videoWidth || 0,
+      h: entry.videoHeight || 0,
     });
+
+    if (entry.nativeUrl) {
+      setVideoUrl(entry.nativeUrl);
+    } else if (entry.file) {
+      objUrl = URL.createObjectURL(entry.file);
+      setVideoUrl(objUrl);
+    } else {
+      void resolveEntryFile(entry).then((file) => {
+        if (!active) return;
+        if (!file) {
+          setPlaybackError('Unable to read video file from storage');
+          return;
+        }
+        objUrl = URL.createObjectURL(file);
+        setVideoUrl(objUrl);
+      });
+    }
     return () => {
       active = false;
       if (objUrl) URL.revokeObjectURL(objUrl);
     };
-  }, [entry, showPlayerToast]);
+  }, [entry]);
+
+  // Request hardware acceleration for video surfaces and configure native media controller
+  // to prioritize high-resolution hardware-backed decoders (HEVC / VP9 / AV1 / H.264)
+  useEffect(() => {
+    if (!entry) return;
+    let active = true;
+    const preferHw = decoderMode !== 'SW';
+    const effW = videoDims.w || entry.videoWidth || 0;
+    const effH = videoDims.h || entry.videoHeight || 0;
+    const is4kVideo = Boolean(
+      entry.is4k || Math.max(effW, effH) >= 3800 || Math.min(effW, effH) >= 2100
+    );
+
+    void (async () => {
+      const [hwRes, ctrlRes] = await Promise.all([
+        requestVideoHardwareAcceleration({
+          keepScreenOn: isPlaying && !backgroundAudioMode,
+          preferHighRes: preferHw,
+        }),
+        configureNativeMediaController({
+          preferHardwareDecoder: preferHw,
+          decoderMode,
+          isVideo: !backgroundAudioMode,
+          is4k: is4kVideo,
+          videoWidth: effW,
+          videoHeight: effH,
+          title: entry.name.replace(/\.[^.]+$/, ''),
+        }),
+      ]);
+      if (!active) return;
+      setHwAccelStatus(hwRes);
+      setMediaControllerStatus(ctrlRes);
+    })();
+
+    return () => {
+      active = false;
+    };
+  }, [entry, decoderMode, isPlaying, backgroundAudioMode, videoDims.w, videoDims.h]);
+
+  useEffect(() => {
+    if (!entry) return;
+    return () => {
+      void requestVideoHardwareAcceleration({ keepScreenOn: false, preferHighRes: true });
+    };
+  }, [entry]);
 
   // Load persisted subtitles + auto-detect subtitles in same device folder
   useEffect(() => {
@@ -875,18 +951,58 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
           <video
             ref={videoRef}
             src={videoUrl}
+            preload="auto"
             autoPlay
             playsInline
+            style={
+              decoderMode !== 'SW'
+                ? {
+                    transform: 'translate3d(0,0,0)',
+                    willChange: 'transform',
+                    backfaceVisibility: 'hidden',
+                    contain: 'layout paint style',
+                  }
+                : undefined
+            }
             onLoadedMetadata={(e) => {
               const v = e.currentTarget;
               setDuration(Number.isFinite(v.duration) ? v.duration : 0);
+              setVideoDims({ w: v.videoWidth || 0, h: v.videoHeight || 0 });
+              setIsBuffering(false);
+              setPlaybackError(null);
               v.playbackRate = speed;
             }}
-            onTimeUpdate={(e) => {
-              setCurrentTime(e.currentTarget.currentTime);
+            onWaiting={() => setIsBuffering(true)}
+            onCanPlay={() => {
+              setIsBuffering(false);
+              setPlaybackError(null);
             }}
-            onPlay={() => setIsPlaying(true)}
+            onTimeUpdate={(e) => {
+              const nowMs = performance.now();
+              if (
+                hudVisible ||
+                Boolean(activeSubtitleTrack) ||
+                backgroundAudioMode ||
+                nowMs - lastTimeUpdateRef.current >= 950
+              ) {
+                lastTimeUpdateRef.current = nowMs;
+                setCurrentTime(e.currentTarget.currentTime);
+              }
+            }}
+            onPlay={() => {
+              setIsPlaying(true);
+              setIsBuffering(false);
+              setPlaybackError(null);
+            }}
             onPause={() => setIsPlaying(false)}
+            onError={() => {
+              setIsBuffering(false);
+              setIsPlaying(false);
+              setHudVisible(true);
+              setPlaybackError(
+                'This video format or audio codec could not be decoded in the built-in player.'
+              );
+            }}
             onEnded={() => {
               if (!loopVideo) {
                 if (videoPlaylist.length > 1 && onSelectVideo) {
@@ -901,6 +1017,56 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
           />
         ) : (
           <p className="font-mono text-xs text-zinc-400">Loading video...</p>
+        )}
+
+        {/* Buffering Spinner for High-Bitrate 4K Streams */}
+        {isBuffering && !playbackError && (
+          <div className="pointer-events-none absolute inset-0 z-25 flex items-center justify-center">
+            <div className="flex items-center gap-2 rounded-full border border-white/15 bg-black/70 px-4 py-2 text-xs font-medium text-white backdrop-blur-md">
+              <Loader2 className="h-4 w-4 animate-spin text-sky-400" />
+              <span>Buffering...</span>
+            </div>
+          </div>
+        )}
+
+        {/* Codec / Playback Error Recovery Overlay */}
+        {playbackError && (
+          <div
+            data-hud-interactive="true"
+            className="absolute inset-0 z-35 flex items-center justify-center bg-black/85 p-6"
+          >
+            <div className="w-full max-w-sm space-y-4 rounded-2xl border border-zinc-800 bg-[#141418] p-5 text-center shadow-2xl">
+              <p className="font-display text-base font-semibold text-white">Video Playback Issue</p>
+              <p className="text-xs leading-relaxed text-zinc-400">{playbackError}</p>
+              <div className="flex flex-col gap-2">
+                {entry.nativePath && (
+                  <button
+                    type="button"
+                    onClick={() => void openNativeVideoExternal(entry.nativePath!)}
+                    className="flex min-h-[44px] w-full items-center justify-center gap-2 rounded-xl bg-sky-500 px-4 text-sm font-semibold text-zinc-950 hover:bg-sky-400"
+                  >
+                    <ExternalLink className="h-4 w-4" />
+                    <span>Open in System Video Player</span>
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => {
+                    setPlaybackError(null);
+                    setIsBuffering(true);
+                    const v = videoRef.current;
+                    if (v) {
+                      v.load();
+                      void v.play().catch(() => {});
+                    }
+                  }}
+                  className="flex min-h-[42px] w-full items-center justify-center rounded-xl border border-zinc-700 bg-zinc-900 px-4 text-xs font-semibold text-zinc-100 hover:bg-zinc-800"
+                >
+                  Retry Playback
+                </button>
+              </div>
+            </div>
+          </div>
         )}
 
         {/* Screen Brightness Dimming Overlay */}
@@ -1041,6 +1207,16 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
                   <p className="truncate text-sm font-semibold tracking-tight text-white sm:text-base">
                     {displayTitle}
                   </p>
+                  {videoDims.w > 0 && videoDims.h > 0 && (
+                    <span className="shrink-0 rounded-md border border-white/20 bg-black/50 px-1.5 py-0.5 font-mono text-[10px] font-bold text-sky-300">
+                      {Math.max(videoDims.w, videoDims.h) >= 3800 || Math.min(videoDims.w, videoDims.h) >= 2100
+                        ? '4K'
+                        : Math.max(videoDims.w, videoDims.h) >= 2500
+                          ? '2K'
+                          : `${Math.min(videoDims.w, videoDims.h)}p`}
+                      {hwAccelStatus?.hardwareAccelerated && decoderMode !== 'SW' ? ' · HW' : ''}
+                    </span>
+                  )}
                 </div>
 
                 <div className="flex shrink-0 items-center gap-1 sm:gap-2">
@@ -1653,6 +1829,7 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
                       onClick={() => {
                         setDecoderMode(mode);
                         if (mode === 'HW+' && audioBoost === 1) setAudioBoost(1.35);
+                        if (mode === 'SW') setAudioBoost(1);
                       }}
                       className={`min-h-[42px] rounded-xl border font-mono text-xs font-bold ${
                         decoderMode === mode
@@ -1664,6 +1841,15 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
                     </button>
                   ))}
                 </div>
+                {hwAccelStatus && (
+                  <p className="mt-2 font-mono text-[10px] text-zinc-400">
+                    Surface HW Accel:{' '}
+                    <span className={hwAccelStatus.hardwareAccelerated ? 'text-emerald-300' : 'text-amber-300'}>
+                      {hwAccelStatus.hardwareAccelerated ? 'Active' : 'Standard'}
+                    </span>
+                    {hwAccelStatus.supports4kHardwareDecoding ? ' · 4K HW Decoder Ready' : ''}
+                  </p>
+                )}
               </div>
             </div>
           </div>
@@ -1768,6 +1954,20 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
                 <span>Background Audio-Only Play</span>
               </button>
 
+              {entry.nativePath && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setActiveSheet(null);
+                    void openNativeVideoExternal(entry.nativePath!);
+                  }}
+                  className="flex min-h-[46px] w-full items-center gap-3 rounded-xl px-3 text-sm hover:bg-zinc-800"
+                >
+                  <ExternalLink className="h-4 w-4 text-sky-400" />
+                  <span>Open in System Video Player</span>
+                </button>
+              )}
+
               <button
                 type="button"
                 onClick={() => setActiveSheet('info')}
@@ -1821,9 +2021,42 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
                 <p className="text-zinc-400">
                   Resolution:{' '}
                   <span className="font-mono text-zinc-100">
-                    {videoRef.current?.videoWidth || 0} × {videoRef.current?.videoHeight || 0}
+                    {videoRef.current?.videoWidth || videoDims.w || 0} ×{' '}
+                    {videoRef.current?.videoHeight || videoDims.h || 0}
                   </span>
                 </p>
+                <p className="text-zinc-400">
+                  Hardware Surface:{' '}
+                  <span
+                    className={`font-mono ${
+                      hwAccelStatus?.hardwareAccelerated && decoderMode !== 'SW'
+                        ? 'text-emerald-300'
+                        : 'text-zinc-200'
+                    }`}
+                  >
+                    {decoderMode === 'SW'
+                      ? 'Software Compatibility'
+                      : hwAccelStatus?.hardwareAccelerated
+                        ? 'Hardware Accelerated'
+                        : 'Standard Compositing'}
+                  </span>
+                </p>
+                <p className="text-zinc-400">
+                  Media Controller:{' '}
+                  <span className="font-mono text-sky-300">
+                    {mediaControllerStatus?.preferHardwareDecoder !== false && decoderMode !== 'SW'
+                      ? 'High-Res HW Decoder Priority'
+                      : 'Software Fallback'}
+                  </span>
+                </p>
+                {(mediaControllerStatus?.preferred4kDecoder || hwAccelStatus?.preferredDecoder) && (
+                  <p className="text-zinc-400">
+                    4K HW Decoder:{' '}
+                    <span className="font-mono text-zinc-200">
+                      {mediaControllerStatus?.preferred4kDecoder || hwAccelStatus?.preferredDecoder}
+                    </span>
+                  </p>
+                )}
               </div>
             </div>
           </div>

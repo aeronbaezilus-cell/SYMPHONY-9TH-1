@@ -135,10 +135,17 @@ export const ArtworkEditorModal: React.FC<ArtworkEditorModalProps> = ({
       let coverMime: string | undefined;
 
       if (pendingBlob instanceof Blob) {
-        const normalized = await normalizeCoverToSquareJpeg(pendingBlob);
-        finalBlob = normalized.blob;
-        coverBytes = normalized.bytes;
-        coverMime = normalized.mime;
+        // Keep exact original full-resolution artwork in the app library (no square crop or recompression)
+        finalBlob = pendingBlob;
+        const standardMime = /^image\/(jpeg|jpg|png|gif|webp|bmp)$/i.test(pendingBlob.type || '');
+        if (pendingBlob.size <= 6 * 1024 * 1024 && standardMime) {
+          coverBytes = new Uint8Array(await pendingBlob.arrayBuffer());
+          coverMime = pendingBlob.type === 'image/jpg' ? 'image/jpeg' : pendingBlob.type;
+        } else {
+          const normalized = await normalizeCoverToSquareJpeg(pendingBlob, 2048);
+          coverBytes = normalized.bytes;
+          coverMime = normalized.mime;
+        }
       }
 
       const trimmedYear = yearInput.trim();

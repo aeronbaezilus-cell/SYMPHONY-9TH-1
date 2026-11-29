@@ -1,12 +1,16 @@
 package com.symphonyno9.player;
 
 import android.Manifest;
+import android.app.Activity;
 import android.content.ContentResolver;
 import android.content.ContentValues;
 import android.content.Intent;
 import android.content.pm.PackageManager;
+import android.database.Cursor;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
+import android.media.MediaCodecInfo;
+import android.media.MediaCodecList;
 import android.media.MediaMetadataRetriever;
 import android.net.Uri;
 import android.os.Build;
@@ -14,7 +18,11 @@ import android.os.Environment;
 import android.provider.MediaStore;
 import android.provider.Settings;
 import android.util.Base64;
+import android.view.View;
+import android.view.Window;
+import android.view.WindowManager;
 import android.webkit.MimeTypeMap;
+import android.webkit.WebView;
 import androidx.core.app.ActivityCompat;
 import androidx.core.content.ContextCompat;
 import com.getcapacitor.JSArray;
@@ -30,10 +38,15 @@ import java.io.OutputStream;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.HashMap;
 import java.util.HashSet;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 
 @CapacitorPlugin(name = "InternalStorage")
 public class InternalStoragePlugin extends Plugin {
@@ -50,8 +63,15 @@ public class InternalStoragePlugin extends Plugin {
         };
         Collections.addAll(SUPPORTED_NON_VIDEO_EXTS, exts);
 
-        String[] vExts = new String[] { "mp4", "webm", "mkv", "mov", "m4v", "avi" };
+        String[] vExts = new String[] { "mp4", "webm", "mkv", "mov", "m4v", "avi", "ts", "m2ts", "3gp", "flv" };
         Collections.addAll(VIDEO_EXTS, vExts);
+    }
+
+    private static class VideoScanMeta {
+        int width;
+        int height;
+        double durationSec;
+        String mimeType;
     }
 
     private boolean hasMediaReadPermissions() {
@@ -167,9 +187,10 @@ public class InternalStoragePlugin extends Plugin {
             File root = Environment.getExternalStorageDirectory();
             JSArray filesArr = new JSArray();
             Set<String> folderSet = new HashSet<>();
+            Map<String, VideoScanMeta> videoMetaMap = includeVideos ? queryMediaStoreVideos() : Collections.emptyMap();
             if (root != null && root.exists() && root.isDirectory()) {
                 String rootPath = root.getAbsolutePath();
-                walkDir(root, rootPath, filesArr, folderSet, 0, includeVideos);
+                walkDir(root, rootPath, filesArr, folderSet, 0, includeVideos, videoMetaMap);
             }
             List<String> sortedFolders = new ArrayList<>(folderSet);
             Collections.sort(sortedFolders, String::compareToIgnoreCase);
@@ -181,6 +202,80 @@ public class InternalStoragePlugin extends Plugin {
             ret.put("files", filesArr);
             ret.put("folders", foldersArr);
             ret.put("rootName", "Internal Storage");
+            call.resolve(ret);
+        });
+    }
+
+    @PluginMethod
+    public void requestHardwareAcceleration(PluginCall call) {
+        final boolean keepScreenOn = Boolean.TRUE.equals(call.getBoolean("keepScreenOn", false));
+        final boolean preferHighRes = Boolean.TRUE.equals(call.getBoolean("preferHighRes", true));
+
+        getBridge().execute(() -> {
+            final JSObject ret = new JSObject();
+            final Activity activity = getActivity();
+            final WebView webView = getBridge() != null ? getBridge().getWebView() : null;
+
+            final boolean[] windowHw = new boolean[] { false };
+            final boolean[] webViewHw = new boolean[] { false };
+            final boolean[] layerHw = new boolean[] { false };
+            final boolean[] keepScreenApplied = new boolean[] { false };
+
+            if (activity != null) {
+                CountDownLatch latch = new CountDownLatch(1);
+                activity.runOnUiThread(() -> {
+                    try {
+                        Window window = activity.getWindow();
+                        if (window != null) {
+                            if (preferHighRes) {
+                                window.setFlags(
+                                    WindowManager.LayoutParams.FLAG_HARDWARE_ACCELERATED,
+                                    WindowManager.LayoutParams.FLAG_HARDWARE_ACCELERATED
+                                );
+                            }
+                            if (keepScreenOn) {
+                                window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+                            } else {
+                                window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+                            }
+                            windowHw[0] = (window.getAttributes().flags & WindowManager.LayoutParams.FLAG_HARDWARE_ACCELERATED) != 0;
+                        }
+                        if (webView != null) {
+                            if (preferHighRes && webView.getLayerType() != View.LAYER_TYPE_HARDWARE) {
+                                webView.setLayerType(View.LAYER_TYPE_HARDWARE, null);
+                            }
+                            webView.setKeepScreenOn(keepScreenOn);
+                            webViewHw[0] = webView.isHardwareAccelerated();
+                            layerHw[0] = webView.getLayerType() == View.LAYER_TYPE_HARDWARE;
+                            keepScreenApplied[0] = webView.getKeepScreenOn();
+                        }
+                    } catch (Exception ignored) {
+                        // Keep safe defaults
+                    } finally {
+                        latch.countDown();
+                    }
+                });
+                try {
+                    latch.await(1500, TimeUnit.MILLISECONDS);
+                } catch (InterruptedException ignored) {
+                    Thread.currentThread().interrupt();
+                }
+            }
+
+            List<String> decoders4k = probe4kHardwareDecoders();
+            JSArray decodersArr = new JSArray();
+            for (String d : decoders4k) {
+                decodersArr.put(d);
+            }
+
+            ret.put("requested", true);
+            ret.put("windowHardwareAccelerated", windowHw[0]);
+            ret.put("webViewHardwareAccelerated", webViewHw[0]);
+            ret.put("layerTypeHardware", layerHw[0]);
+            ret.put("keepScreenOnApplied", keepScreenApplied[0]);
+            ret.put("supports4kHardwareDecoding", !decoders4k.isEmpty());
+            ret.put("decoders4K", decodersArr);
+            ret.put("preferredDecoder", decoders4k.isEmpty() ? "" : decoders4k.get(0));
             call.resolve(ret);
         });
     }
@@ -229,26 +324,10 @@ public class InternalStoragePlugin extends Plugin {
                     }
                 }
                 byte[] embedded = retriever.getEmbeddedPicture();
-                if (embedded != null && embedded.length > 0) {
-                    Bitmap raw = BitmapFactory.decodeByteArray(embedded, 0, embedded.length);
-                    if (raw != null) {
-                        int maxDim = 384;
-                        int w = raw.getWidth();
-                        int h = raw.getHeight();
-                        Bitmap scaled = raw;
-                        if (w > maxDim || h > maxDim) {
-                            float ratio = Math.min((float) maxDim / w, (float) maxDim / h);
-                            int nw = Math.max(1, Math.round(w * ratio));
-                            int nh = Math.max(1, Math.round(h * ratio));
-                            scaled = Bitmap.createScaledBitmap(raw, nw, nh, true);
-                        }
-                        ByteArrayOutputStream baos = new ByteArrayOutputStream();
-                        scaled.compress(Bitmap.CompressFormat.JPEG, 84, baos);
-                        String b64 = Base64.encodeToString(baos.toByteArray(), Base64.NO_WRAP);
-                        ret.put("artworkDataUrl", "data:image/jpeg;base64," + b64);
-                        if (scaled != raw) scaled.recycle();
-                        raw.recycle();
-                    }
+                if (embedded != null && embedded.length > 0 && embedded.length <= 16 * 1024 * 1024) {
+                    String artMime = detectImageMime(embedded);
+                    String b64 = Base64.encodeToString(embedded, Base64.NO_WRAP);
+                    ret.put("artworkDataUrl", "data:" + artMime + ";base64," + b64);
                 }
             } catch (Exception ignored) {
                 // Fallback to JS parsing if needed
@@ -265,6 +344,7 @@ public class InternalStoragePlugin extends Plugin {
     @PluginMethod
     public void getVideoMetadata(PluginCall call) {
         final String abs = call.getString("absolutePath");
+        final boolean skipThumbnail = Boolean.TRUE.equals(call.getBoolean("skipThumbnail", false));
         if (abs == null || abs.isEmpty()) {
             call.resolve(new JSObject());
             return;
@@ -278,6 +358,8 @@ public class InternalStoragePlugin extends Plugin {
                 String wStr = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH);
                 String hStr = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT);
                 String rotStr = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_ROTATION);
+                String mimeStr = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_MIMETYPE);
+                String bitrateStr = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_BITRATE);
 
                 long durationMs = 0L;
                 if (durStr != null && !durStr.trim().isEmpty()) {
@@ -310,43 +392,58 @@ public class InternalStoragePlugin extends Plugin {
                 }
                 if (vw > 0) ret.put("videoWidth", vw);
                 if (vh > 0) ret.put("videoHeight", vh);
-
-                long frameUs = durationMs > 1200L ? Math.min(1_500_000L, durationMs * 250L) : 0L;
-                Bitmap frame = null;
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
+                if (vw > 0 && vh > 0) {
+                    ret.put("is4k", Math.max(vw, vh) >= 3800 || Math.min(vw, vh) >= 2100);
+                }
+                if (mimeStr != null && !mimeStr.trim().isEmpty()) {
+                    ret.put("mimeType", mimeStr.trim());
+                }
+                if (bitrateStr != null && !bitrateStr.trim().isEmpty()) {
                     try {
-                        frame = retriever.getScaledFrameAtTime(
-                            frameUs,
-                            MediaMetadataRetriever.OPTION_CLOSEST_SYNC,
-                            384,
-                            384
-                        );
+                        long bps = Long.parseLong(bitrateStr.trim());
+                        if (bps > 0L) ret.put("bitrateBps", bps);
                     } catch (Exception ignored) {
                     }
                 }
-                if (frame == null) {
-                    frame = retriever.getFrameAtTime(frameUs, MediaMetadataRetriever.OPTION_CLOSEST_SYNC);
-                }
-                if (frame == null && frameUs > 0L) {
-                    frame = retriever.getFrameAtTime(0L, MediaMetadataRetriever.OPTION_CLOSEST_SYNC);
-                }
-                if (frame != null) {
-                    int maxDim = 384;
-                    int fw = frame.getWidth();
-                    int fh = frame.getHeight();
-                    Bitmap scaled = frame;
-                    if (fw > maxDim || fh > maxDim) {
-                        float ratio = Math.min((float) maxDim / fw, (float) maxDim / fh);
-                        int nw = Math.max(1, Math.round(fw * ratio));
-                        int nh = Math.max(1, Math.round(fh * ratio));
-                        scaled = Bitmap.createScaledBitmap(frame, nw, nh, true);
+
+                if (!skipThumbnail) {
+                    long frameUs = durationMs > 1200L ? Math.min(1_500_000L, durationMs * 250L) : 0L;
+                    Bitmap frame = null;
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
+                        try {
+                            frame = retriever.getScaledFrameAtTime(
+                                frameUs,
+                                MediaMetadataRetriever.OPTION_CLOSEST_SYNC,
+                                1080,
+                                1080
+                            );
+                        } catch (Exception ignored) {
+                        }
                     }
-                    ByteArrayOutputStream baos = new ByteArrayOutputStream();
-                    scaled.compress(Bitmap.CompressFormat.JPEG, 82, baos);
-                    String b64 = Base64.encodeToString(baos.toByteArray(), Base64.NO_WRAP);
-                    ret.put("artworkDataUrl", "data:image/jpeg;base64," + b64);
-                    if (scaled != frame) scaled.recycle();
-                    frame.recycle();
+                    if (frame == null) {
+                        frame = retriever.getFrameAtTime(frameUs, MediaMetadataRetriever.OPTION_CLOSEST_SYNC);
+                    }
+                    if (frame == null && frameUs > 0L) {
+                        frame = retriever.getFrameAtTime(0L, MediaMetadataRetriever.OPTION_CLOSEST_SYNC);
+                    }
+                    if (frame != null) {
+                        int maxDim = 1080;
+                        int fw = frame.getWidth();
+                        int fh = frame.getHeight();
+                        Bitmap scaled = frame;
+                        if (fw > maxDim || fh > maxDim) {
+                            float ratio = Math.min((float) maxDim / fw, (float) maxDim / fh);
+                            int nw = Math.max(1, Math.round(fw * ratio));
+                            int nh = Math.max(1, Math.round(fh * ratio));
+                            scaled = Bitmap.createScaledBitmap(frame, nw, nh, true);
+                        }
+                        ByteArrayOutputStream baos = new ByteArrayOutputStream();
+                        scaled.compress(Bitmap.CompressFormat.JPEG, 90, baos);
+                        String b64 = Base64.encodeToString(baos.toByteArray(), Base64.NO_WRAP);
+                        ret.put("artworkDataUrl", "data:image/jpeg;base64," + b64);
+                        if (scaled != frame) scaled.recycle();
+                        frame.recycle();
+                    }
                 }
             } catch (Exception ignored) {
                 // Fallback to JS video element extraction if needed
@@ -360,7 +457,15 @@ public class InternalStoragePlugin extends Plugin {
         });
     }
 
-    private void walkDir(File dir, String rootPath, JSArray filesArr, Set<String> folderSet, int depth, boolean includeVideos) {
+    private void walkDir(
+        File dir,
+        String rootPath,
+        JSArray filesArr,
+        Set<String> folderSet,
+        int depth,
+        boolean includeVideos,
+        Map<String, VideoScanMeta> videoMetaMap
+    ) {
         if (depth > 14) return;
         File[] children = dir.listFiles();
         if (children == null) return;
@@ -381,10 +486,11 @@ public class InternalStoragePlugin extends Plugin {
                 if (!relFolder.isEmpty()) {
                     folderSet.add(relFolder);
                 }
-                walkDir(f, rootPath, filesArr, folderSet, depth + 1, includeVideos);
+                walkDir(f, rootPath, filesArr, folderSet, depth + 1, includeVideos, videoMetaMap);
             } else if (f.isFile()) {
                 String ext = getExtension(name);
-                boolean supported = SUPPORTED_NON_VIDEO_EXTS.contains(ext) || (includeVideos && VIDEO_EXTS.contains(ext));
+                boolean isVideo = VIDEO_EXTS.contains(ext);
+                boolean supported = SUPPORTED_NON_VIDEO_EXTS.contains(ext) || (includeVideos && isVideo);
                 if (!supported) continue;
                 String abs = f.getAbsolutePath();
                 String rel = getRelativePath(abs, rootPath);
@@ -393,8 +499,8 @@ public class InternalStoragePlugin extends Plugin {
                 if (slash > 0) {
                     folderPath = rel.substring(0, slash);
                 }
-                String mime = MimeTypeMap.getSingleton().getMimeTypeFromExtension(ext);
-                if (mime == null) mime = "";
+                VideoScanMeta vMeta = isVideo ? videoMetaMap.get(abs) : null;
+                String mime = resolveMimeType(ext, isVideo, vMeta != null ? vMeta.mimeType : null);
                 JSObject obj = new JSObject();
                 obj.put("name", name);
                 obj.put("relativePath", rel);
@@ -403,9 +509,136 @@ public class InternalStoragePlugin extends Plugin {
                 obj.put("size", f.length());
                 obj.put("lastModified", f.lastModified());
                 obj.put("mimeType", mime);
+                if (vMeta != null) {
+                    if (vMeta.width > 0) obj.put("videoWidth", vMeta.width);
+                    if (vMeta.height > 0) obj.put("videoHeight", vMeta.height);
+                    if (vMeta.durationSec > 0) obj.put("durationSec", vMeta.durationSec);
+                    if (vMeta.width > 0 && vMeta.height > 0) {
+                        obj.put("is4k", Math.max(vMeta.width, vMeta.height) >= 3800 || Math.min(vMeta.width, vMeta.height) >= 2100);
+                    }
+                }
                 filesArr.put(obj);
             }
         }
+    }
+
+    private Map<String, VideoScanMeta> queryMediaStoreVideos() {
+        Map<String, VideoScanMeta> map = new HashMap<>();
+        try {
+            ContentResolver resolver = getContext().getContentResolver();
+            String[] projection = new String[] {
+                MediaStore.Video.Media.DATA,
+                MediaStore.Video.Media.WIDTH,
+                MediaStore.Video.Media.HEIGHT,
+                MediaStore.Video.Media.DURATION,
+                MediaStore.Video.Media.MIME_TYPE
+            };
+            try (Cursor cursor = resolver.query(
+                MediaStore.Video.Media.EXTERNAL_CONTENT_URI,
+                projection,
+                null,
+                null,
+                null
+            )) {
+                if (cursor != null) {
+                    int dataIdx = cursor.getColumnIndex(MediaStore.Video.Media.DATA);
+                    int wIdx = cursor.getColumnIndex(MediaStore.Video.Media.WIDTH);
+                    int hIdx = cursor.getColumnIndex(MediaStore.Video.Media.HEIGHT);
+                    int durIdx = cursor.getColumnIndex(MediaStore.Video.Media.DURATION);
+                    int mimeIdx = cursor.getColumnIndex(MediaStore.Video.Media.MIME_TYPE);
+                    while (cursor.moveToNext()) {
+                        String path = dataIdx >= 0 ? cursor.getString(dataIdx) : null;
+                        if (path == null || path.isEmpty()) continue;
+                        VideoScanMeta meta = new VideoScanMeta();
+                        meta.width = wIdx >= 0 ? cursor.getInt(wIdx) : 0;
+                        meta.height = hIdx >= 0 ? cursor.getInt(hIdx) : 0;
+                        long durMs = durIdx >= 0 ? cursor.getLong(durIdx) : 0L;
+                        meta.durationSec = durMs > 0L ? (durMs / 1000.0) : 0.0;
+                        meta.mimeType = mimeIdx >= 0 ? cursor.getString(mimeIdx) : "";
+                        map.put(path, meta);
+                    }
+                }
+            }
+        } catch (Exception ignored) {
+            // MediaStore query is optional enrichment
+        }
+        return map;
+    }
+
+    private String resolveMimeType(String ext, boolean isVideo, String storeMime) {
+        if (storeMime != null && !storeMime.trim().isEmpty()) {
+            return storeMime.trim();
+        }
+        String mime = MimeTypeMap.getSingleton().getMimeTypeFromExtension(ext);
+        if (mime != null && !mime.isEmpty()) {
+            return mime;
+        }
+        if (isVideo) {
+            switch (ext) {
+                case "mkv":
+                    return "video/x-matroska";
+                case "mov":
+                    return "video/quicktime";
+                case "m4v":
+                    return "video/x-m4v";
+                case "avi":
+                    return "video/x-msvideo";
+                case "ts":
+                case "m2ts":
+                    return "video/mp2t";
+                case "3gp":
+                    return "video/3gpp";
+                case "flv":
+                    return "video/x-flv";
+                case "webm":
+                    return "video/webm";
+                case "mp4":
+                default:
+                    return "video/mp4";
+            }
+        }
+        return "";
+    }
+
+    private List<String> probe4kHardwareDecoders() {
+        Set<String> found = new LinkedHashSet<>();
+        String[] targetMimes = new String[] {
+            "video/hevc",
+            "video/avc",
+            "video/x-vnd.on2.vp9",
+            "video/av01"
+        };
+        try {
+            MediaCodecList codecList = new MediaCodecList(MediaCodecList.REGULAR_CODECS);
+            for (MediaCodecInfo info : codecList.getCodecInfos()) {
+                if (info.isEncoder()) continue;
+                boolean isHw = false;
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    isHw = info.isHardwareAccelerated() && !info.isSoftwareOnly();
+                } else {
+                    String lower = info.getName().toLowerCase(Locale.US);
+                    isHw = !lower.startsWith("omx.google.") && !lower.startsWith("c2.android.") && !lower.contains(".sw.");
+                }
+                if (!isHw) continue;
+                for (String mime : targetMimes) {
+                    for (String supportedType : info.getSupportedTypes()) {
+                        if (!mime.equalsIgnoreCase(supportedType)) continue;
+                        try {
+                            MediaCodecInfo.CodecCapabilities caps = info.getCapabilitiesForType(supportedType);
+                            MediaCodecInfo.VideoCapabilities vCaps = caps != null ? caps.getVideoCapabilities() : null;
+                            if (vCaps != null && vCaps.isSizeSupported(3840, 2160)) {
+                                found.add(info.getName() + " (" + mime + ")");
+                            }
+                        } catch (Exception ignored) {
+                            // Ignore codec query quirks
+                        }
+                    }
+                }
+            }
+        } catch (Exception ignored) {
+            // Return whatever decoders were detected
+        }
+        return new ArrayList<>(found);
     }
 
     private String getRelativePath(String absPath, String rootPath) {
@@ -533,5 +766,58 @@ public class InternalStoragePlugin extends Plugin {
         ret.put("saved", saved);
         ret.put("location", location);
         call.resolve(ret);
+    }
+
+    @PluginMethod
+    public void openVideoExternal(PluginCall call) {
+        String abs = call.getString("absolutePath");
+        boolean opened = false;
+        if (abs != null && !abs.isEmpty()) {
+            try {
+                File f = new File(abs);
+                if (f.exists()) {
+                    Uri uri = androidx.core.content.FileProvider.getUriForFile(
+                        getContext(),
+                        getContext().getPackageName() + ".fileprovider",
+                        f
+                    );
+                    String ext = getExtension(f.getName());
+                    String mime = resolveMimeType(ext, true, null);
+                    if (mime == null || !mime.startsWith("video/")) {
+                        mime = "video/*";
+                    }
+                    Intent intent = new Intent(Intent.ACTION_VIEW);
+                    intent.setDataAndType(uri, mime);
+                    intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_ACTIVITY_NEW_TASK);
+                    getContext().startActivity(Intent.createChooser(intent, "Open video with"));
+                    opened = true;
+                }
+            } catch (Exception ignored) {
+                opened = false;
+            }
+        }
+        JSObject ret = new JSObject();
+        ret.put("opened", opened);
+        call.resolve(ret);
+    }
+
+    private String detectImageMime(byte[] bytes) {
+        if (bytes.length >= 3 && (bytes[0] & 0xFF) == 0xFF && (bytes[1] & 0xFF) == 0xD8 && (bytes[2] & 0xFF) == 0xFF) {
+            return "image/jpeg";
+        }
+        if (bytes.length >= 4 && (bytes[0] & 0xFF) == 0x89 && bytes[1] == 0x50 && bytes[2] == 0x4E && bytes[3] == 0x47) {
+            return "image/png";
+        }
+        if (bytes.length >= 4 && bytes[0] == 0x47 && bytes[1] == 0x49 && bytes[2] == 0x46 && bytes[3] == 0x38) {
+            return "image/gif";
+        }
+        if (bytes.length >= 12 && bytes[0] == 0x52 && bytes[1] == 0x49 && bytes[2] == 0x46 && bytes[3] == 0x46
+            && bytes[8] == 0x57 && bytes[9] == 0x45 && bytes[10] == 0x42 && bytes[11] == 0x50) {
+            return "image/webp";
+        }
+        if (bytes.length >= 2 && bytes[0] == 0x42 && bytes[1] == 0x4D) {
+            return "image/bmp";
+        }
+        return "image/jpeg";
     }
 }

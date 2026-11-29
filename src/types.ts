@@ -21,6 +21,14 @@ export interface DeviceFileEntry {
   nativeUrl?: string;
   /** Native absolute path on Android internal storage */
   nativePath?: string;
+  /** Pre-scanned video pixel width when available from MediaStore */
+  videoWidth?: number;
+  /** Pre-scanned video pixel height when available from MediaStore */
+  videoHeight?: number;
+  /** Pre-scanned media duration in seconds */
+  durationSec?: number;
+  /** Whether the video is 4K UHD (3840x2160+) */
+  is4k?: boolean;
 }
 
 export interface AudiobookBookmark {

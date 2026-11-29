@@ -6,6 +6,10 @@ import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
+import android.view.View;
+import android.view.WindowManager;
+import android.webkit.WebSettings;
+import android.webkit.WebView;
 import androidx.core.app.ActivityCompat;
 import androidx.core.content.ContextCompat;
 import com.getcapacitor.BridgeActivity;
@@ -21,6 +25,30 @@ public class MainActivity extends BridgeActivity {
         registerPlugin(MediaNotificationPlugin.class);
         registerPlugin(InternalStoragePlugin.class);
         super.onCreate(savedInstanceState);
+
+        try {
+            if (getWindow() != null) {
+                getWindow().setFlags(
+                    WindowManager.LayoutParams.FLAG_HARDWARE_ACCELERATED,
+                    WindowManager.LayoutParams.FLAG_HARDWARE_ACCELERATED
+                );
+            }
+        } catch (Exception ignored) {
+            // Ignore if window flags are unavailable
+        }
+
+        try {
+            if (this.bridge != null && this.bridge.getWebView() != null) {
+                WebView webView = this.bridge.getWebView();
+                webView.setLayerType(View.LAYER_TYPE_HARDWARE, null);
+                WebSettings settings = webView.getSettings();
+                settings.setMediaPlaybackRequiresUserGesture(false);
+                settings.setDomStorageEnabled(true);
+                settings.setAllowFileAccess(true);
+            }
+        } catch (Exception ignored) {
+            // Ignore if WebView settings are unavailable
+        }
 
         // Let the Capacitor WebView initialize and paint its first frame
         // before presenting Android runtime permission dialogs.

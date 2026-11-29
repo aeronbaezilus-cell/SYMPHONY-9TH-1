@@ -30,7 +30,7 @@ const STORES = {
   FALLBACK_FILES: 'fallback_files',
 } as const;
 
-export const CURRENT_META_PARSER_VERSION = 2;
+export const CURRENT_META_PARSER_VERSION = 3;
 
 export interface StoredTrackRecord {
   id: string;

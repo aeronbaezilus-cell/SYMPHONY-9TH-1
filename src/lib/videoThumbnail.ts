@@ -30,7 +30,7 @@ export async function extractVideoThumbnailAndMeta(
     const video = document.createElement('video');
     video.muted = true;
     video.playsInline = true;
-    video.preload = 'auto';
+    video.preload = 'metadata';
 
     let settled = false;
     let duration = 0;
@@ -79,7 +79,7 @@ export async function extractVideoThumbnailAndMeta(
       }
 
       try {
-        const maxDim = 384;
+        const maxDim = 1080;
         const scale = Math.min(1, maxDim / Math.max(vw, vh));
         const cw = Math.max(2, Math.round(vw * scale));
         const ch = Math.max(2, Math.round(vh * scale));
@@ -102,7 +102,7 @@ export async function extractVideoThumbnailAndMeta(
             });
           },
           'image/jpeg',
-          0.82
+          0.9
         );
       } catch {
         finish({ duration, videoWidth, videoHeight });

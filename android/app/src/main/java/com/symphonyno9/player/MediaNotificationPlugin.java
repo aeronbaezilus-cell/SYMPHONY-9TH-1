@@ -3,12 +3,14 @@ package com.symphonyno9.player;
 import android.content.Context;
 import android.content.Intent;
 import android.os.Build;
+import com.getcapacitor.JSArray;
 import com.getcapacitor.JSObject;
 import com.getcapacitor.Plugin;
 import com.getcapacitor.PluginCall;
 import com.getcapacitor.PluginMethod;
 import com.getcapacitor.annotation.CapacitorPlugin;
 import java.lang.ref.WeakReference;
+import java.util.List;
 
 @CapacitorPlugin(name = "MediaNotification")
 public class MediaNotificationPlugin extends Plugin {
@@ -65,6 +67,18 @@ public class MediaNotificationPlugin extends Plugin {
         intent.putExtra(MediaPlaybackService.EXTRA_DURATION_MS, getLongCompat(call, "durationMs", 0L));
         intent.putExtra(MediaPlaybackService.EXTRA_POSITION_MS, getLongCompat(call, "positionMs", 0L));
         intent.putExtra(MediaPlaybackService.EXTRA_PLAYBACK_SPEED, getFloatCompat(call, "playbackRate", 1.0f));
+        if (call.getData().has("preferHardwareDecoder")) {
+            intent.putExtra(
+                MediaPlaybackService.EXTRA_PREFER_HW_DECODER,
+                Boolean.TRUE.equals(call.getBoolean("preferHardwareDecoder", true))
+            );
+        }
+        if (call.getData().has("isVideo")) {
+            intent.putExtra(
+                MediaPlaybackService.EXTRA_IS_VIDEO,
+                Boolean.TRUE.equals(call.getBoolean("isVideo", false))
+            );
+        }
 
         String artwork = call.getString("artworkBase64", "");
         MediaPlaybackService.setPendingArtworkBase64(artwork);
@@ -79,6 +93,51 @@ public class MediaNotificationPlugin extends Plugin {
             // ignore foreground restriction fallback
         }
         call.resolve();
+    }
+
+    @PluginMethod
+    public void configureMediaController(PluginCall call) {
+        Context ctx = getContext();
+        boolean preferHw = Boolean.TRUE.equals(call.getBoolean("preferHardwareDecoder", true));
+        String decoderMode = call.getString("decoderMode", preferHw ? "HW" : "SW");
+        boolean isVideo = Boolean.TRUE.equals(call.getBoolean("isVideo", false));
+        boolean is4k = Boolean.TRUE.equals(call.getBoolean("is4k", false));
+        int videoWidth = (int) getLongCompat(call, "videoWidth", 0L);
+        int videoHeight = (int) getLongCompat(call, "videoHeight", 0L);
+        String title = call.getString("title", "");
+
+        Intent intent = new Intent(ctx, MediaPlaybackService.class);
+        intent.setAction(MediaPlaybackService.ACTION_CONFIGURE_PLAYBACK);
+        intent.putExtra(MediaPlaybackService.EXTRA_PREFER_HW_DECODER, preferHw);
+        intent.putExtra(MediaPlaybackService.EXTRA_DECODER_MODE, decoderMode != null ? decoderMode : "HW");
+        intent.putExtra(MediaPlaybackService.EXTRA_IS_VIDEO, isVideo);
+        intent.putExtra(MediaPlaybackService.EXTRA_IS_4K, is4k);
+        intent.putExtra(MediaPlaybackService.EXTRA_VIDEO_WIDTH, videoWidth);
+        intent.putExtra(MediaPlaybackService.EXTRA_VIDEO_HEIGHT, videoHeight);
+        if (title != null && !title.isEmpty()) {
+            intent.putExtra(MediaPlaybackService.EXTRA_TITLE, title);
+        }
+
+        try {
+            ctx.startService(intent);
+        } catch (Exception ignored) {
+            // Ignore background start restriction if app hasn't entered foreground service yet
+        }
+
+        List<String> decoders = MediaPlaybackService.probe4kHardwareDecodersList();
+        JSArray decodersArr = new JSArray();
+        for (String d : decoders) {
+            decodersArr.put(d);
+        }
+
+        JSObject ret = new JSObject();
+        ret.put("controllerConfigured", true);
+        ret.put("preferHardwareDecoder", preferHw);
+        ret.put("decoderMode", decoderMode != null ? decoderMode : "HW");
+        ret.put("supports4kHardwareDecoding", !decoders.isEmpty());
+        ret.put("preferred4kDecoder", decoders.isEmpty() ? "" : decoders.get(0));
+        ret.put("decoders4K", decodersArr);
+        call.resolve(ret);
     }
 
     @PluginMethod

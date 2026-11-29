@@ -15,20 +15,31 @@ import android.graphics.LinearGradient;
 import android.graphics.Paint;
 import android.graphics.Shader;
 import android.graphics.drawable.Drawable;
+import android.media.AudioManager;
+import android.media.MediaCodecInfo;
+import android.media.MediaCodecList;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.IBinder;
+import android.os.PowerManager;
 import android.os.SystemClock;
+import android.provider.Settings;
 import android.support.v4.media.MediaMetadataCompat;
+import android.support.v4.media.session.MediaControllerCompat;
 import android.support.v4.media.session.MediaSessionCompat;
 import android.support.v4.media.session.PlaybackStateCompat;
+import android.text.TextUtils;
 import android.util.Base64;
 import androidx.annotation.Nullable;
 import androidx.core.app.NotificationCompat;
 import androidx.core.app.ServiceCompat;
 import androidx.core.content.ContextCompat;
-import android.provider.Settings;
 import androidx.media.app.NotificationCompat.MediaStyle;
+import java.util.ArrayList;
+import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Locale;
+import java.util.Set;
 
 public class MediaPlaybackService extends Service {
     public static final String CHANNEL_ID = "symphony_no9_media";
@@ -36,6 +47,7 @@ public class MediaPlaybackService extends Service {
 
     public static final String ACTION_UPDATE = "com.symphonyno9.player.ACTION_UPDATE";
     public static final String ACTION_UPDATE_POSITION = "com.symphonyno9.player.ACTION_UPDATE_POSITION";
+    public static final String ACTION_CONFIGURE_PLAYBACK = "com.symphonyno9.player.ACTION_CONFIGURE_PLAYBACK";
     public static final String ACTION_PLAY = "com.symphonyno9.player.ACTION_PLAY";
     public static final String ACTION_PAUSE = "com.symphonyno9.player.ACTION_PAUSE";
     public static final String ACTION_PREV = "com.symphonyno9.player.ACTION_PREV";
@@ -57,6 +69,12 @@ public class MediaPlaybackService extends Service {
     public static final String EXTRA_PLAYBACK_SPEED = "playbackSpeed";
     public static final String EXTRA_ARTWORK_BASE64 = "artworkBase64";
     public static final String EXTRA_OVERLAY_ENABLED = "overlayEnabled";
+    public static final String EXTRA_PREFER_HW_DECODER = "preferHardwareDecoder";
+    public static final String EXTRA_DECODER_MODE = "decoderMode";
+    public static final String EXTRA_IS_VIDEO = "isVideo";
+    public static final String EXTRA_IS_4K = "is4k";
+    public static final String EXTRA_VIDEO_WIDTH = "videoWidth";
+    public static final String EXTRA_VIDEO_HEIGHT = "videoHeight";
 
     private static volatile String pendingArtworkBase64 = null;
 
@@ -65,6 +83,8 @@ public class MediaPlaybackService extends Service {
     }
 
     private MediaSessionCompat mediaSession;
+    private MediaControllerCompat mediaController;
+    private PowerManager.WakeLock playbackWakeLock;
     private Bitmap lastArtworkBitmap;
     private Bitmap defaultArtworkBitmap;
     private String lastArtworkSignature = "";
@@ -80,13 +100,78 @@ public class MediaPlaybackService extends Service {
     private boolean hasActiveForeground = false;
     private boolean overlayEnabled = false;
 
+    private boolean preferHardwareDecoder = true;
+    private String currentDecoderMode = "HW";
+    private boolean currentIsVideo = false;
+    private boolean currentIs4k = false;
+    private int currentVideoWidth = 0;
+    private int currentVideoHeight = 0;
+    private List<String> cached4kHardwareDecoders = new ArrayList<>();
+
+    public static List<String> probe4kHardwareDecodersList() {
+        Set<String> found = new LinkedHashSet<>();
+        String[] targetMimes = new String[] {
+            "video/hevc",
+            "video/avc",
+            "video/x-vnd.on2.vp9",
+            "video/av01"
+        };
+        try {
+            MediaCodecList codecList = new MediaCodecList(MediaCodecList.REGULAR_CODECS);
+            for (MediaCodecInfo info : codecList.getCodecInfos()) {
+                if (info.isEncoder()) continue;
+                boolean isHw;
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    isHw = info.isHardwareAccelerated() && !info.isSoftwareOnly();
+                } else {
+                    String lower = info.getName().toLowerCase(Locale.US);
+                    isHw = !lower.startsWith("omx.google.") && !lower.startsWith("c2.android.") && !lower.contains(".sw.");
+                }
+                if (!isHw) continue;
+                for (String mime : targetMimes) {
+                    for (String supportedType : info.getSupportedTypes()) {
+                        if (!mime.equalsIgnoreCase(supportedType)) continue;
+                        try {
+                            MediaCodecInfo.CodecCapabilities caps = info.getCapabilitiesForType(supportedType);
+                            MediaCodecInfo.VideoCapabilities vCaps = caps != null ? caps.getVideoCapabilities() : null;
+                            if (vCaps != null && vCaps.isSizeSupported(3840, 2160)) {
+                                found.add(info.getName() + " (" + mime + ")");
+                            }
+                        } catch (Exception ignored) {
+                            // Ignore codec capability edge cases
+                        }
+                    }
+                }
+            }
+        } catch (Exception ignored) {
+            // Return discovered decoders
+        }
+        return new ArrayList<>(found);
+    }
+
     @Override
     public void onCreate() {
         super.onCreate();
         createNotificationChannel();
+        cached4kHardwareDecoders = probe4kHardwareDecodersList();
 
         mediaSession = new MediaSessionCompat(this, "SymphonyNo9Session");
+        mediaSession.setFlags(
+            MediaSessionCompat.FLAG_HANDLES_MEDIA_BUTTONS |
+            MediaSessionCompat.FLAG_HANDLES_TRANSPORT_CONTROLS
+        );
+        try {
+            mediaSession.setPlaybackToLocal(AudioManager.STREAM_MUSIC);
+        } catch (Exception ignored) {
+            // Ignore stream routing fallback
+        }
+
         mediaSession.setCallback(new MediaSessionCompat.Callback() {
+            @Override
+            public void onPrepare() {
+                configureNativeMediaControllerExtras();
+            }
+
             @Override
             public void onPlay() {
                 MediaNotificationPlugin.dispatchMediaAction("play", -1);
@@ -114,12 +199,21 @@ public class MediaPlaybackService extends Service {
             }
 
             @Override
+            public void onSetPlaybackSpeed(float speed) {
+                if (speed > 0f) {
+                    currentPlaybackSpeed = speed;
+                    updatePlaybackStateOnly(currentIsPlaying, currentPositionMs, currentPlaybackSpeed);
+                }
+            }
+
+            @Override
             public void onCustomAction(String action, Bundle extras) {
                 if (CUSTOM_ACTION_FAVORITE.equals(action)) {
                     MediaNotificationPlugin.dispatchMediaAction("favorite", -1);
                 } else if (CUSTOM_ACTION_CLOSE.equals(action)) {
                     MediaNotificationPlugin.dispatchMediaAction("stop", -1);
                     hasActiveForeground = false;
+                    updateWakeLock(false);
                     syncFloatingOverlay(false);
                     stopForegroundCompat();
                     stopSelf();
@@ -130,12 +224,71 @@ public class MediaPlaybackService extends Service {
             public void onStop() {
                 MediaNotificationPlugin.dispatchMediaAction("stop", -1);
                 hasActiveForeground = false;
+                updateWakeLock(false);
                 syncFloatingOverlay(false);
                 stopForegroundCompat();
                 stopSelf();
             }
         });
+
+        try {
+            mediaController = new MediaControllerCompat(this, mediaSession.getSessionToken());
+        } catch (Exception ignored) {
+            mediaController = null;
+        }
+        configureNativeMediaControllerExtras();
         mediaSession.setActive(true);
+    }
+
+    private void configureNativeMediaControllerExtras() {
+        if (mediaSession == null) return;
+        if (cached4kHardwareDecoders.isEmpty()) {
+            cached4kHardwareDecoders = probe4kHardwareDecodersList();
+        }
+        String preferredDecoder = cached4kHardwareDecoders.isEmpty() ? "" : cached4kHardwareDecoders.get(0);
+        Bundle extras = new Bundle();
+        extras.putBoolean("symphony.prefer_hw_decoder", preferHardwareDecoder);
+        extras.putString("symphony.decoder_mode", currentDecoderMode);
+        extras.putBoolean("symphony.high_res_priority", preferHardwareDecoder);
+        extras.putString("symphony.max_target_resolution", "3840x2160");
+        extras.putBoolean("symphony.is_video_surface", currentIsVideo);
+        extras.putBoolean("symphony.is_4k", currentIs4k);
+        extras.putInt("symphony.video_width", currentVideoWidth);
+        extras.putInt("symphony.video_height", currentVideoHeight);
+        extras.putString("symphony.preferred_4k_decoder", preferredDecoder);
+        extras.putString("symphony.hw_decoders_4k", TextUtils.join(", ", cached4kHardwareDecoders));
+        mediaSession.setExtras(extras);
+        if (mediaController == null) {
+            try {
+                mediaController = new MediaControllerCompat(this, mediaSession.getSessionToken());
+            } catch (Exception ignored) {
+                // ignore
+            }
+        }
+    }
+
+    private void updateWakeLock(boolean active) {
+        try {
+            if (active) {
+                if (playbackWakeLock == null) {
+                    PowerManager pm = (PowerManager) getSystemService(POWER_SERVICE);
+                    if (pm != null) {
+                        playbackWakeLock = pm.newWakeLock(
+                            PowerManager.PARTIAL_WAKE_LOCK,
+                            "SymphonyNo9::HighResPlaybackWakeLock"
+                        );
+                        playbackWakeLock.setReferenceCounted(false);
+                    }
+                }
+                if (playbackWakeLock != null && !playbackWakeLock.isHeld()) {
+                    playbackWakeLock.acquire(6 * 60 * 60 * 1000L);
+                }
+            } else if (playbackWakeLock != null && playbackWakeLock.isHeld()) {
+                playbackWakeLock.release();
+            }
+        } catch (Exception ignored) {
+            // Wake lock is optional
+        }
     }
 
     @Override
@@ -167,10 +320,38 @@ public class MediaPlaybackService extends Service {
         if (ACTION_STOP.equals(action)) {
             MediaNotificationPlugin.dispatchMediaAction("stop", -1);
             hasActiveForeground = false;
+            updateWakeLock(false);
             syncFloatingOverlay(false);
             stopForegroundCompat();
             stopSelf();
             return START_NOT_STICKY;
+        }
+
+        if (ACTION_CONFIGURE_PLAYBACK.equals(action)) {
+            preferHardwareDecoder = intent.getBooleanExtra(EXTRA_PREFER_HW_DECODER, true);
+            String modeExtra = intent.getStringExtra(EXTRA_DECODER_MODE);
+            if (modeExtra != null && !modeExtra.isEmpty()) {
+                currentDecoderMode = modeExtra;
+            } else {
+                currentDecoderMode = preferHardwareDecoder ? "HW" : "SW";
+            }
+            currentIsVideo = intent.getBooleanExtra(EXTRA_IS_VIDEO, currentIsVideo);
+            currentIs4k = intent.getBooleanExtra(EXTRA_IS_4K, currentIs4k);
+            int vw = intent.getIntExtra(EXTRA_VIDEO_WIDTH, 0);
+            int vh = intent.getIntExtra(EXTRA_VIDEO_HEIGHT, 0);
+            if (vw > 0) currentVideoWidth = vw;
+            if (vh > 0) currentVideoHeight = vh;
+            String optTitle = intent.getStringExtra(EXTRA_TITLE);
+            if (optTitle != null && !optTitle.isEmpty()) {
+                currentTitle = optTitle;
+            }
+            configureNativeMediaControllerExtras();
+            if (hasActiveForeground) {
+                Bitmap art = lastArtworkBitmap != null ? lastArtworkBitmap : getDefaultArtworkBitmap();
+                updateSessionMetadata(currentTitle, currentArtist, currentAlbum, currentDurationMs, art);
+                updatePlaybackStateOnly(currentIsPlaying, currentPositionMs, currentPlaybackSpeed);
+            }
+            return START_STICKY;
         }
 
         if (ACTION_SET_OVERLAY.equals(action)) {
@@ -193,6 +374,7 @@ public class MediaPlaybackService extends Service {
             currentIsPlaying = isPlaying;
             currentPositionMs = Math.max(0L, positionMs);
             currentPlaybackSpeed = speed > 0f ? speed : 1.0f;
+            updateWakeLock(currentIsPlaying);
 
             if (durationUpdated) {
                 currentDurationMs = durationMs;
@@ -226,6 +408,12 @@ public class MediaPlaybackService extends Service {
             long durationMs = intent.getLongExtra(EXTRA_DURATION_MS, 0L);
             long positionMs = intent.getLongExtra(EXTRA_POSITION_MS, 0L);
             float speed = intent.getFloatExtra(EXTRA_PLAYBACK_SPEED, 1.0f);
+            if (intent.hasExtra(EXTRA_PREFER_HW_DECODER)) {
+                preferHardwareDecoder = intent.getBooleanExtra(EXTRA_PREFER_HW_DECODER, true);
+            }
+            if (intent.hasExtra(EXTRA_IS_VIDEO)) {
+                currentIsVideo = intent.getBooleanExtra(EXTRA_IS_VIDEO, false);
+            }
             String artData = intent.getStringExtra(EXTRA_ARTWORK_BASE64);
             if (artData == null || artData.isEmpty()) {
                 artData = pendingArtworkBase64;
@@ -239,6 +427,9 @@ public class MediaPlaybackService extends Service {
             currentDurationMs = Math.max(0L, durationMs);
             currentPositionMs = Math.max(0L, positionMs);
             currentPlaybackSpeed = speed > 0f ? speed : 1.0f;
+
+            configureNativeMediaControllerExtras();
+            updateWakeLock(currentIsPlaying);
 
             Bitmap artBitmap = resolveArtworkBitmap(artData);
             updateSessionAndNotification(
@@ -357,6 +548,13 @@ public class MediaPlaybackService extends Service {
             .putString(MediaMetadataCompat.METADATA_KEY_ALBUM, album)
             .putLong(MediaMetadataCompat.METADATA_KEY_DURATION, Math.max(0L, durationMs));
 
+        if (!cached4kHardwareDecoders.isEmpty() && preferHardwareDecoder) {
+            metaBuilder.putString(
+                MediaMetadataCompat.METADATA_KEY_DISPLAY_DESCRIPTION,
+                "HW Decoder: " + cached4kHardwareDecoders.get(0)
+            );
+        }
+
         if (artBitmap != null && !artBitmap.isRecycled()) {
             metaBuilder.putBitmap(MediaMetadataCompat.METADATA_KEY_ALBUM_ART, artBitmap);
             metaBuilder.putBitmap(MediaMetadataCompat.METADATA_KEY_ART, artBitmap);
@@ -367,19 +565,27 @@ public class MediaPlaybackService extends Service {
 
     private void updatePlaybackStateOnly(boolean isPlaying, long positionMs, float playbackSpeed) {
         long actions =
+            PlaybackStateCompat.ACTION_PREPARE |
             PlaybackStateCompat.ACTION_PLAY |
             PlaybackStateCompat.ACTION_PAUSE |
             PlaybackStateCompat.ACTION_PLAY_PAUSE |
             PlaybackStateCompat.ACTION_SKIP_TO_PREVIOUS |
             PlaybackStateCompat.ACTION_SKIP_TO_NEXT |
             PlaybackStateCompat.ACTION_SEEK_TO |
+            PlaybackStateCompat.ACTION_SET_PLAYBACK_SPEED |
             PlaybackStateCompat.ACTION_STOP;
 
         int state = isPlaying ? PlaybackStateCompat.STATE_PLAYING : PlaybackStateCompat.STATE_PAUSED;
         float effectiveSpeed = isPlaying ? (playbackSpeed > 0f ? playbackSpeed : 1.0f) : 0.0f;
 
+        Bundle stateExtras = new Bundle();
+        stateExtras.putBoolean("symphony.prefer_hw_decoder", preferHardwareDecoder);
+        stateExtras.putString("symphony.decoder_mode", currentDecoderMode);
+        stateExtras.putBoolean("symphony.is_4k", currentIs4k);
+
         PlaybackStateCompat.Builder stateBuilder = new PlaybackStateCompat.Builder()
             .setActions(actions)
+            .setExtras(stateExtras)
             .setState(state, Math.max(0L, positionMs), effectiveSpeed, SystemClock.elapsedRealtime())
             .addCustomAction(
                 new PlaybackStateCompat.CustomAction.Builder(
@@ -510,6 +716,7 @@ public class MediaPlaybackService extends Service {
     @Override
     public void onDestroy() {
         hasActiveForeground = false;
+        updateWakeLock(false);
         if (mediaSession != null) {
             mediaSession.setActive(false);
             mediaSession.release();

@@ -2,6 +2,15 @@
 // Bridges standard Web MediaSession API (for Android Chrome / PWA Lock Screen & Notification)
 // AND native Capacitor Android MediaNotificationPlugin (for full-screen lock screen art in APK).
 
+export interface NativeMediaControllerStatus {
+  controllerConfigured: boolean;
+  preferHardwareDecoder: boolean;
+  decoderMode: 'HW' | 'HW+' | 'SW';
+  supports4kHardwareDecoding: boolean;
+  preferred4kDecoder: string;
+  decoders4K: string[];
+}
+
 interface NativeMediaPlugin {
   updateMedia: (options: {
     title: string;
@@ -13,7 +22,18 @@ interface NativeMediaPlugin {
     positionMs: number;
     playbackRate?: number;
     artworkBase64?: string;
+    preferHardwareDecoder?: boolean;
+    isVideo?: boolean;
   }) => Promise<void>;
+  configureMediaController?: (options: {
+    preferHardwareDecoder: boolean;
+    decoderMode: 'HW' | 'HW+' | 'SW';
+    isVideo?: boolean;
+    is4k?: boolean;
+    videoWidth?: number;
+    videoHeight?: number;
+    title?: string;
+  }) => Promise<Partial<NativeMediaControllerStatus>>;
   updatePosition?: (options: {
     isPlaying: boolean;
     durationMs: number;
@@ -131,7 +151,7 @@ export async function blobToLockScreenDataUrl(blob: Blob): Promise<string | null
         el.src = objUrl;
       });
 
-      const targetSize = 384;
+      const targetSize = 720;
       const canvas = document.createElement('canvas');
       canvas.width = targetSize;
       canvas.height = targetSize;
@@ -149,7 +169,7 @@ export async function blobToLockScreenDataUrl(blob: Blob): Promise<string | null
       ctx.fillRect(0, 0, targetSize, targetSize);
       ctx.drawImage(img, dx, dy, drawW, drawH);
 
-      const dataUrl = canvas.toDataURL('image/jpeg', 0.84);
+      const dataUrl = canvas.toDataURL('image/jpeg', 0.9);
       cachedArtworkDataUrl.set(blob, dataUrl);
       return dataUrl;
     } finally {
@@ -238,10 +258,66 @@ export async function syncAndroidMediaNotification(params: {
         positionMs: Math.max(0, Math.round((Number.isFinite(positionSec) ? positionSec : 0) * 1000)),
         playbackRate: playbackRate > 0 ? playbackRate : 1,
         artworkBase64: artworkDataUrl || undefined,
+        preferHardwareDecoder: true,
+        isVideo: false,
       });
     } catch {
       // ignore if native service isn't ready
     }
+  }
+}
+
+export async function configureNativeMediaController(options: {
+  preferHardwareDecoder: boolean;
+  decoderMode: 'HW' | 'HW+' | 'SW';
+  isVideo?: boolean;
+  is4k?: boolean;
+  videoWidth?: number;
+  videoHeight?: number;
+  title?: string;
+}): Promise<NativeMediaControllerStatus> {
+  const nativePlugin = getNativeMediaPlugin();
+  if (!nativePlugin?.configureMediaController) {
+    return {
+      controllerConfigured: false,
+      preferHardwareDecoder: options.preferHardwareDecoder,
+      decoderMode: options.decoderMode,
+      supports4kHardwareDecoding: false,
+      preferred4kDecoder: '',
+      decoders4K: [],
+    };
+  }
+  try {
+    const res = await nativePlugin.configureMediaController({
+      preferHardwareDecoder: options.preferHardwareDecoder,
+      decoderMode: options.decoderMode,
+      isVideo: Boolean(options.isVideo),
+      is4k: Boolean(options.is4k),
+      videoWidth: options.videoWidth || 0,
+      videoHeight: options.videoHeight || 0,
+      title: options.title || '',
+    });
+    const decoders4K = Array.isArray(res?.decoders4K)
+      ? res.decoders4K.filter((d): d is string => typeof d === 'string' && d.length > 0)
+      : [];
+    return {
+      controllerConfigured: Boolean(res?.controllerConfigured ?? true),
+      preferHardwareDecoder: Boolean(res?.preferHardwareDecoder ?? options.preferHardwareDecoder),
+      decoderMode: (res?.decoderMode as 'HW' | 'HW+' | 'SW') || options.decoderMode,
+      supports4kHardwareDecoding: Boolean(res?.supports4kHardwareDecoding),
+      preferred4kDecoder:
+        typeof res?.preferred4kDecoder === 'string' ? res.preferred4kDecoder : decoders4K[0] || '',
+      decoders4K,
+    };
+  } catch {
+    return {
+      controllerConfigured: false,
+      preferHardwareDecoder: options.preferHardwareDecoder,
+      decoderMode: options.decoderMode,
+      supports4kHardwareDecoding: false,
+      preferred4kDecoder: '',
+      decoders4K: [],
+    };
   }
 }
 

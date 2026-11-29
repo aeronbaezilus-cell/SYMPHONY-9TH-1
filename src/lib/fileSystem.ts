@@ -20,7 +20,7 @@ const AUDIO_EXTS = new Set([
 ]);
 const PDF_EXTS = new Set(['pdf']);
 const IMAGE_EXTS = new Set(['jpg', 'jpeg', 'png', 'gif', 'webp', 'avif', 'bmp', 'svg']);
-const VIDEO_EXTS = new Set(['mp4', 'webm', 'mkv', 'mov', 'm4v', 'avi']);
+const VIDEO_EXTS = new Set(['mp4', 'webm', 'mkv', 'mov', 'm4v', 'avi', 'ts', 'm2ts', '3gp', 'flv']);
 
 /** Any uploaded/local audio file above 15 minutes (900s) is automatically leveled as an audiobook. */
 export const AUDIOBOOK_MIN_DURATION_SEC = 15 * 60;
@@ -222,16 +222,20 @@ export async function scanDirectoryHandle(
   return { entries, folders: Array.from(folderSet).sort(compareFolderPaths) };
 }
 
-const MAX_IN_MEMORY_MATERIALIZE_BYTES = 250 * 1024 * 1024;
+const MAX_IN_MEMORY_MATERIALIZE_BYTES = 128 * 1024 * 1024;
 
 /**
  * Converts a transient `<input type="file">` File handle (which Android Chrome/WebView
  * backs with temporary `content://` permissions that break after reload) into a
  * durable byte-backed Blob safe for IndexedDB persistence.
+ * Large files and 4K videos stay stream-backed so we never duplicate hundreds of MB in RAM.
  */
 export async function materializeFileBlob(file: File, fallbackMime?: string): Promise<Blob> {
   const mime = file.type || fallbackMime || 'application/octet-stream';
-  if (file.size > MAX_IN_MEMORY_MATERIALIZE_BYTES) {
+  const isLargeVideo =
+    (mime.startsWith('video/') || /\.(mp4|webm|mkv|mov|m4v|avi)$/i.test(file.name)) &&
+    file.size > 32 * 1024 * 1024;
+  if (file.size > MAX_IN_MEMORY_MATERIALIZE_BYTES || isLargeVideo) {
     return file;
   }
   try {
@@ -279,10 +283,13 @@ export async function fileListToEntriesAsync(
 
     const id = `local:${resolvedRel}:${file.size}`;
     const durableBlob = await materializeFileBlob(file);
-    const durableFile = new File([durableBlob], file.name, {
-      type: durableBlob.type || file.type,
-      lastModified: file.lastModified,
-    });
+    const durableFile =
+      durableBlob === file
+        ? file
+        : new File([durableBlob], file.name, {
+            type: durableBlob.type || file.type,
+            lastModified: file.lastModified,
+          });
 
     entries.push({
       id,

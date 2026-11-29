@@ -115,6 +115,7 @@ import {
   renameNativeFile,
   requestNativeOverlayPermission,
   requestNativeStorageAccess,
+  requestVideoHardwareAcceleration,
   saveNativeDownloadFile,
   scanNativeInternalStorage,
 } from './lib/nativeStorage';
@@ -137,6 +138,7 @@ import { PWAInstallButton } from './components/PWAInstallButton';
 import {
   blobToLockScreenDataUrl,
   clearAndroidMediaNotification,
+  configureNativeMediaController,
   getCachedLockScreenArtworkDataUrl,
   setNativeFloatingOverlay,
   subscribeNativeMediaActions,
@@ -1150,10 +1152,10 @@ export default function App() {
       const BATCH_SIZE = 3;
       const useNativeRetriever = isNativeAndroidStorageAvailable();
 
-      // Extract cover frames, pixel dimensions, and duration for uploaded videos
-      for (let i = 0; i < unparsedVideos.length; i += 2) {
+      // Extract cover frames, pixel dimensions, and duration for uploaded videos (1 at a time to protect 4K HW decoders)
+      for (let i = 0; i < unparsedVideos.length; i += 1) {
         if (cancelled) return;
-        const vBatch = unparsedVideos.slice(i, i + 2);
+        const vBatch = unparsedVideos.slice(i, i + 1);
         const vBatchUpdates: Record<string, StoredTrackRecord> = {};
 
         await Promise.all(
@@ -2548,6 +2550,16 @@ export default function App() {
       const immediateArtist = prev?.artist || '<unknown>';
       const immediateAlbum = prev?.album || target.folderPath.split('/').pop() || '';
       const cachedArt = getCachedLockScreenArtworkDataUrl(prev?.coverBlob);
+      void configureNativeMediaController({
+        preferHardwareDecoder: true,
+        decoderMode: 'HW',
+        isVideo: false,
+        title: immediateTitle,
+      });
+      void requestVideoHardwareAcceleration({
+        keepScreenOn: false,
+        preferHighRes: true,
+      });
       void syncAndroidMediaNotification({
         title: immediateTitle,
         artist: immediateArtist,
@@ -2586,7 +2598,8 @@ export default function App() {
             ? audio.duration
             : 0;
 
-      if (!resolvedCover || !resolvedDur || resolvedDur <= 0) {
+      const needsFreshMeta = (prev?.metaParserVersion ?? 0) < CURRENT_META_PARSER_VERSION;
+      if (!resolvedCover || !resolvedDur || resolvedDur <= 0 || needsFreshMeta) {
         if (target.nativePath && isNativeAndroidStorageAvailable()) {
           const nativeMeta = await getNativeAudioMetadata(target.nativePath);
           if (nativeMeta) {
@@ -2602,7 +2615,7 @@ export default function App() {
             if (nativeMeta.durationSec && nativeMeta.durationSec > 0) {
               resolvedDur = nativeMeta.durationSec;
             }
-            if (!resolvedCover && !prev?.hasCustomCover && nativeMeta.artworkDataUrl) {
+            if ((!resolvedCover || needsFreshMeta) && !prev?.hasCustomCover && nativeMeta.artworkDataUrl) {
               resolvedCover = await dataUrlToBlob(nativeMeta.artworkDataUrl);
             }
           }
@@ -2610,7 +2623,7 @@ export default function App() {
           const fileForTags = resolvedFileDirect || (await resolveEntryFile(target));
           if (fileForTags) {
             const [parsed, probed] = await Promise.all([
-              !resolvedCover ? parseAudioFileTags(fileForTags) : Promise.resolve({}),
+              !resolvedCover || needsFreshMeta ? parseAudioFileTags(fileForTags) : Promise.resolve({}),
               !resolvedDur || resolvedDur <= 0
                 ? probeAudioDuration(fileForTags)
                 : Promise.resolve(resolvedDur),
@@ -2623,7 +2636,9 @@ export default function App() {
               year?: number;
               coverBlob?: Blob;
             };
-            if (!resolvedCover) resolvedCover = pTags.coverBlob;
+            if ((!resolvedCover || needsFreshMeta) && !prev?.hasCustomCover && pTags.coverBlob) {
+              resolvedCover = pTags.coverBlob;
+            }
             if (probed > 0) resolvedDur = probed;
             if (!resolvedTitle && pTags.title) resolvedTitle = pTags.title;
             if ((!resolvedArtist || resolvedArtist === '<unknown>') && pTags.artist) {
@@ -2660,6 +2675,7 @@ export default function App() {
         duration: resolvedDur,
         coverBlob: resolvedCover,
         hasCustomCover: prev?.hasCustomCover,
+        metaParserVersion: CURRENT_META_PARSER_VERSION,
         playCount: (prev?.playCount || 0) + 1,
         lastPlayedAt: Date.now(),
         addedAt: prev?.addedAt || target.lastModified,
