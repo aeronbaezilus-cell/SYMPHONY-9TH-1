@@ -1,5 +1,6 @@
 import {
   AiVoiceReaderProfile,
+  AmbientAudioConfig,
   AudiobookBookmark,
   DeviceFileEntry,
   FileCategory,
@@ -52,6 +53,8 @@ export interface StoredTrackRecord {
   bookmarks?: AudiobookBookmark[];
   videoWidth?: number;
   videoHeight?: number;
+  importedAt?: number;
+  isAudiobook?: boolean;
 }
 
 export interface StoredFallbackFile {
@@ -296,6 +299,8 @@ export const DEFAULT_WALLPAPER_CONFIG: WallpaperConfig = {
   dimOpacity: 24,
   blurPx: 0,
   fit: 'cover',
+  source: 'wallpaper',
+  songTrackId: null,
 };
 
 export async function loadWallpapers(): Promise<WallpaperItem[]> {
@@ -312,11 +317,54 @@ export async function deleteWallpaper(id: string): Promise<void> {
 }
 
 export async function loadWallpaperConfig(): Promise<WallpaperConfig> {
-  return (await kvGet<WallpaperConfig>('wallpaperConfig')) ?? DEFAULT_WALLPAPER_CONFIG;
+  const stored = await kvGet<Partial<WallpaperConfig>>('wallpaperConfig');
+  return stored ? { ...DEFAULT_WALLPAPER_CONFIG, ...stored } : DEFAULT_WALLPAPER_CONFIG;
 }
 
 export async function saveWallpaperConfig(config: WallpaperConfig): Promise<void> {
   await kvSet('wallpaperConfig', config);
+}
+
+// Background Ambience Song Audio Config
+const AMBIENT_AUDIO_STORAGE_KEY = 'symphony_ambient_audio_v1';
+
+export const DEFAULT_AMBIENT_AUDIO_CONFIG: AmbientAudioConfig = {
+  enabled: false,
+  trackId: null,
+  volume: 0.25,
+  loop: true,
+  playbackRate: 1,
+  playMode: 'with-audiobook',
+};
+
+export function loadAmbientAudioConfig(): AmbientAudioConfig {
+  try {
+    const raw = localStorage.getItem(AMBIENT_AUDIO_STORAGE_KEY);
+    if (!raw) return DEFAULT_AMBIENT_AUDIO_CONFIG;
+    const parsed = JSON.parse(raw) as Partial<AmbientAudioConfig>;
+    return {
+      ...DEFAULT_AMBIENT_AUDIO_CONFIG,
+      ...parsed,
+      volume:
+        typeof parsed.volume === 'number' && Number.isFinite(parsed.volume)
+          ? Math.min(1, Math.max(0, parsed.volume))
+          : DEFAULT_AMBIENT_AUDIO_CONFIG.volume,
+      playbackRate:
+        typeof parsed.playbackRate === 'number' && Number.isFinite(parsed.playbackRate)
+          ? Math.min(1.5, Math.max(0.5, parsed.playbackRate))
+          : DEFAULT_AMBIENT_AUDIO_CONFIG.playbackRate,
+    };
+  } catch {
+    return DEFAULT_AMBIENT_AUDIO_CONFIG;
+  }
+}
+
+export function saveAmbientAudioConfig(config: AmbientAudioConfig): void {
+  try {
+    localStorage.setItem(AMBIENT_AUDIO_STORAGE_KEY, JSON.stringify(config));
+  } catch {
+    // ignore
+  }
 }
 
 export async function loadPdfStates(): Promise<Record<string, PdfDocState>> {
@@ -525,6 +573,8 @@ export function trackMetadataFromRecord(
     bookmarks: Array.isArray(rec?.bookmarks) ? rec.bookmarks : [],
     videoWidth: rec?.videoWidth,
     videoHeight: rec?.videoHeight,
+    importedAt: rec?.importedAt,
+    isAudiobook: Boolean(rec?.isAudiobook),
   };
 }
 
@@ -547,4 +597,227 @@ export async function saveVideoSubtitles(
   } catch {
     // ignore storage errors
   }
+}
+
+const BACKUP_LOCAL_STORAGE_KEYS = [
+  'symphony_queue_ids_v1',
+  'symphony_last_track_id_v1',
+  'symphony_active_workspace_v1',
+  'symphony_audiobook_speed_v1',
+] as const;
+
+const BACKUP_KV_KEYS = [
+  'wallpaperConfig',
+  'activePdfTheme',
+  'savedLinks',
+  'customVoiceReaders',
+  'activeVoiceReaderId',
+  'ttsServerUrl',
+  'gestureLockSettings',
+  'permissions',
+] as const;
+
+interface SerializedTrackRecord extends Omit<StoredTrackRecord, 'coverBlob'> {
+  coverDataUrl?: string;
+}
+
+export interface LibraryBackupPayload {
+  version: 1;
+  app: 'Symphony No. 9';
+  exportedAt: number;
+  kv: Record<string, unknown>;
+  localStorage: Record<string, string>;
+  playlists: UserPlaylist[];
+  pdfStates: PdfDocState[];
+  trackMeta: SerializedTrackRecord[];
+}
+
+function blobToDataUrl(blob: Blob): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => {
+      if (typeof reader.result === 'string') {
+        resolve(reader.result);
+      } else {
+        reject(new Error('Failed to encode blob'));
+      }
+    };
+    reader.onerror = () => reject(reader.error || new Error('Failed to read blob'));
+    reader.readAsDataURL(blob);
+  });
+}
+
+function dataUrlToBlobSafe(dataUrl: string): Blob | undefined {
+  if (typeof dataUrl !== 'string' || !dataUrl.startsWith('data:')) return undefined;
+  const commaIdx = dataUrl.indexOf(',');
+  if (commaIdx <= 5) return undefined;
+  const header = dataUrl.slice(5, commaIdx);
+  const base64Part = dataUrl.slice(commaIdx + 1);
+  if (!header.includes(';base64')) return undefined;
+  const mime = header.split(';')[0] || 'image/jpeg';
+  if (!mime.startsWith('image/')) return undefined;
+  try {
+    const binary = atob(base64Part);
+    const bytes = new Uint8Array(binary.length);
+    for (let i = 0; i < binary.length; i++) {
+      bytes[i] = binary.charCodeAt(i);
+    }
+    return new Blob([bytes], { type: mime });
+  } catch {
+    return undefined;
+  }
+}
+
+export async function exportLibraryBackup(): Promise<string> {
+  const [playlists, pdfStates, rawTrackMeta] = await Promise.all([
+    getAllFromStore<UserPlaylist>(STORES.PLAYLISTS),
+    getAllFromStore<PdfDocState>(STORES.PDF_STATES),
+    getAllFromStore<StoredTrackRecord>(STORES.TRACK_META),
+  ]);
+
+  const kv: Record<string, unknown> = {};
+  for (const key of BACKUP_KV_KEYS) {
+    try {
+      const val = await kvGet<unknown>(key);
+      if (val !== undefined) kv[key] = val;
+    } catch {
+      // skip unreadable kv entry
+    }
+  }
+
+  const trackMeta: SerializedTrackRecord[] = [];
+  for (const rec of rawTrackMeta) {
+    const { coverBlob, ...rest } = rec;
+    const item: SerializedTrackRecord = { ...rest };
+    if (coverBlob && coverBlob.size > 0 && coverBlob.size <= 512 * 1024) {
+      try {
+        item.coverDataUrl = await blobToDataUrl(coverBlob);
+      } catch {
+        // skip cover if unreadable
+      }
+    }
+    trackMeta.push(item);
+  }
+
+  const localStorageData: Record<string, string> = {};
+  if (typeof localStorage !== 'undefined') {
+    for (const key of BACKUP_LOCAL_STORAGE_KEYS) {
+      try {
+        const val = localStorage.getItem(key);
+        if (val !== null) localStorageData[key] = val;
+      } catch {
+        // ignore
+      }
+    }
+  }
+
+  const payload: LibraryBackupPayload = {
+    version: 1,
+    app: 'Symphony No. 9',
+    exportedAt: Date.now(),
+    kv,
+    localStorage: localStorageData,
+    playlists,
+    pdfStates,
+    trackMeta,
+  };
+
+  return JSON.stringify(payload);
+}
+
+export async function importLibraryBackup(jsonText: string): Promise<{
+  playlistsRestored: number;
+  tracksRestored: number;
+  pdfsRestored: number;
+}> {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(jsonText);
+  } catch {
+    throw new Error('Invalid backup file — expected JSON');
+  }
+
+  if (!parsed || typeof parsed !== 'object') {
+    throw new Error('Invalid backup format');
+  }
+
+  const data = parsed as Partial<LibraryBackupPayload>;
+  if (data.version !== 1) {
+    throw new Error('Unsupported backup version');
+  }
+
+  if (data.kv && typeof data.kv === 'object') {
+    for (const key of BACKUP_KV_KEYS) {
+      if (key in data.kv && data.kv[key] !== undefined) {
+        const value =
+          key === 'activePdfTheme' && typeof data.kv[key] === 'string'
+            ? normalizePdfThemeId(data.kv[key] as string)
+            : data.kv[key];
+        await kvSet(key, value);
+      }
+    }
+  }
+
+  let playlistsRestored = 0;
+  if (Array.isArray(data.playlists)) {
+    for (const pl of data.playlists) {
+      if (
+        pl &&
+        typeof pl.id === 'string' &&
+        typeof pl.name === 'string' &&
+        Array.isArray(pl.trackIds)
+      ) {
+        await putInStore<UserPlaylist>(STORES.PLAYLISTS, {
+          ...pl,
+          trackIds: pl.trackIds.filter((id): id is string => typeof id === 'string'),
+        });
+        playlistsRestored++;
+      }
+    }
+  }
+
+  let pdfsRestored = 0;
+  if (Array.isArray(data.pdfStates)) {
+    for (const pdf of data.pdfStates) {
+      if (pdf && typeof pdf.id === 'string') {
+        await putInStore<PdfDocState>(STORES.PDF_STATES, pdf);
+        pdfsRestored++;
+      }
+    }
+  }
+
+  let tracksRestored = 0;
+  if (Array.isArray(data.trackMeta)) {
+    for (const rawRec of data.trackMeta) {
+      if (!rawRec || typeof rawRec.id !== 'string') continue;
+      const { coverDataUrl, ...rest } = rawRec;
+      const coverBlob = coverDataUrl ? dataUrlToBlobSafe(coverDataUrl) : undefined;
+      const restored: StoredTrackRecord = {
+        ...rest,
+        id: rawRec.id,
+        playCount: typeof rawRec.playCount === 'number' ? rawRec.playCount : 0,
+        lastPlayedAt: typeof rawRec.lastPlayedAt === 'number' ? rawRec.lastPlayedAt : 0,
+        addedAt: typeof rawRec.addedAt === 'number' ? rawRec.addedAt : Date.now(),
+        isFavorite: Boolean(rawRec.isFavorite),
+        ...(coverBlob ? { coverBlob } : {}),
+      };
+      await putInStore<StoredTrackRecord>(STORES.TRACK_META, restored);
+      tracksRestored++;
+    }
+  }
+
+  if (typeof localStorage !== 'undefined' && data.localStorage && typeof data.localStorage === 'object') {
+    for (const key of BACKUP_LOCAL_STORAGE_KEYS) {
+      const val = data.localStorage[key];
+      if (typeof val === 'string') {
+        try {
+          localStorage.setItem(key, val);
+        } catch {
+          // ignore
+        }
+      }
+    }
+  }
+
+  return { playlistsRestored, tracksRestored, pdfsRestored };
 }

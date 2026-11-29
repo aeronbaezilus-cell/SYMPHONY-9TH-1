@@ -58,6 +58,8 @@ import {
   X,
 } from 'lucide-react';
 import {
+  AmbientAudioConfig,
+  AmbientAudioPlayMode,
   AudioLibraryFilter,
   AudioSubTab,
   DeviceFileEntry,
@@ -67,11 +69,11 @@ import {
   SmartPlaylistRule,
   TrackMetadata,
   UserPlaylist,
+  WallpaperConfig,
 } from '../types';
 import {
   formatBytes,
   formatDuration,
-  isAudiobookDuration,
   resolveEntryFile,
 } from '../lib/fileSystem';
 import {
@@ -300,7 +302,7 @@ const SongRow = React.memo<SongRowProps>(
               >
                 {meta.title}
               </p>
-              {isAudiobookDuration(meta.duration) && (
+              {Boolean(meta.isAudiobook) && (
                 <span
                   className="shrink-0 rounded border px-1.5 py-0.5 font-mono text-[9px] font-semibold uppercase tracking-wider"
                   style={{
@@ -414,7 +416,19 @@ interface AudioWorkspaceProps {
   onResetAudiobookProgress: (trackId: string) => void;
   onAddAudiobookBookmark: (trackId: string, timeSec: number, label?: string) => void;
   onDeleteAudiobookBookmark: (trackId: string, bookmarkId: string) => void;
-  onUploadAudioFiles: (files: FileList, targetFolder?: string) => Promise<void>;
+  onUploadAudioFiles: (
+    files: FileList,
+    targetFolder?: string,
+    options?: { allowVideos?: boolean; markAsAudiobook?: boolean }
+  ) => Promise<void>;
+  onSetTracksAudiobook?: (trackIds: string[], isAudiobook: boolean) => Promise<void> | void;
+  wallpaperConfig?: WallpaperConfig;
+  onUpdateWallpaperConfig?: (next: WallpaperConfig) => void;
+  onSetSongAsBackground?: (trackId: string) => void;
+  ambientAudioConfig?: AmbientAudioConfig;
+  isAmbientPlaying?: boolean;
+  onUpdateAmbientAudioConfig?: (next: AmbientAudioConfig) => void;
+  onSetSongAsAmbience?: (trackId: string) => void;
   onTogglePlayPause: () => void;
   onPrevTrack: () => void;
   onNextTrack: () => void;
@@ -488,6 +502,14 @@ export const AudioWorkspace: React.FC<AudioWorkspaceProps> = ({
   onAddAudiobookBookmark,
   onDeleteAudiobookBookmark,
   onUploadAudioFiles,
+  onSetTracksAudiobook,
+  wallpaperConfig,
+  onUpdateWallpaperConfig,
+  onSetSongAsBackground,
+  ambientAudioConfig,
+  isAmbientPlaying = false,
+  onUpdateAmbientAudioConfig,
+  onSetSongAsAmbience,
   onTogglePlayPause,
   onPrevTrack,
   onNextTrack,
@@ -571,8 +593,14 @@ export const AudioWorkspace: React.FC<AudioWorkspaceProps> = ({
   const [showAudiobookBookmarks, setShowAudiobookBookmarks] = useState(false);
   const [showSleepTimerModal, setShowSleepTimerModal] = useState(false);
   const [customSleepMinutes, setCustomSleepMinutes] = useState('20');
+  const [showAddAudiobookModal, setShowAddAudiobookModal] = useState(false);
+  const [audiobookPickSearch, setAudiobookPickSearch] = useState('');
+  const [audiobookPickSelectedIds, setAudiobookPickSelectedIds] = useState<Record<string, boolean>>({});
+  const [showAmbienceModal, setShowAmbienceModal] = useState(false);
+  const [ambienceSearch, setAmbienceSearch] = useState('');
   const [playingVideoEntry, setPlayingVideoEntry] = useState<DeviceFileEntry | null>(null);
   const audiobookUploadInputRef = useRef<HTMLInputElement | null>(null);
+  const manualAudiobookUploadInputRef = useRef<HTMLInputElement | null>(null);
   const videoUploadInputRef = useRef<HTMLInputElement | null>(null);
   const phoneFolderScanInputRef = useRef<HTMLInputElement | null>(null);
   const uploadFolderInputRef = useRef<HTMLInputElement | null>(null);
@@ -656,6 +684,7 @@ export const AudioWorkspace: React.FC<AudioWorkspaceProps> = ({
       showNowPlayingQueue ||
       showSleepTimerModal ||
       showLinksSheet ||
+      showAmbienceModal ||
       playlistPickerTrackIds
   );
 
@@ -716,19 +745,30 @@ export const AudioWorkspace: React.FC<AudioWorkspaceProps> = ({
     );
   };
 
+  const songEntries = useMemo(
+    () => audioEntries.filter((e) => !trackMetaMap[e.id]?.isAudiobook),
+    [audioEntries, trackMetaMap]
+  );
+
+  const songEntryMap = useMemo(() => {
+    const m: Record<string, DeviceFileEntry> = {};
+    for (const e of songEntries) m[e.id] = e;
+    return m;
+  }, [songEntries]);
+
   const recentlyPlayedTracks = useMemo(() => {
-    return audioEntries
+    return songEntries
       .map((entry) => ({
         entry,
         meta: getMeta(entry),
       }))
       .filter((item) => item.meta.lastPlayedAt > 0)
       .sort((a, b) => b.meta.lastPlayedAt - a.meta.lastPlayedAt);
-  }, [audioEntries, trackMetaMap]);
+  }, [songEntries, trackMetaMap]);
 
-  // Everything uploaded/synced with duration > 15 minutes (900s) is leveled as an Audiobook
+  // Audiobooks are only those explicitly added/marked manually by the user
   const audiobookEntries = useMemo(() => {
-    const books = audioEntries.filter((e) => isAudiobookDuration(getMeta(e).duration));
+    const books = audioEntries.filter((e) => Boolean(getMeta(e).isAudiobook));
     return sortLibraryItems(books, sortState, {
       getLabel: (e) => getMeta(e).title,
       getDateAdded: (e) => getMeta(e).addedAt || e.lastModified,
@@ -769,6 +809,13 @@ export const AudioWorkspace: React.FC<AudioWorkspaceProps> = ({
     by: SmartPlaylistGroupBy
   ): { key: string; label: string; isUnknown: boolean } => {
     const meta = getMeta(entry);
+    if (by === 'recent-added') {
+      const ts = meta.importedAt ?? meta.addedAt ?? entry.lastModified ?? 0;
+      const inLast7Days = ts >= Date.now() - 7 * 24 * 60 * 60 * 1000;
+      return inLast7Days
+        ? { key: '7d', label: 'Recently Added', isUnknown: false }
+        : { key: 'older', label: 'Older', isUnknown: true };
+    }
     if (by === 'artist') {
       const raw = (meta.artist || '').trim();
       if (!raw || raw === '<unknown>') {
@@ -805,7 +852,7 @@ export const AudioWorkspace: React.FC<AudioWorkspaceProps> = ({
       }
     >();
 
-    for (const entry of audioEntries) {
+    for (const entry of songEntries) {
       const info = getTrackGroupInfo(entry, by);
       const meta = getMeta(entry);
       const existing = map.get(info.key);
@@ -844,12 +891,12 @@ export const AudioWorkspace: React.FC<AudioWorkspaceProps> = ({
 
   const smartGroups = useMemo(
     () => (Math.abs(activePagerIndex - 4) <= 1 ? computeSmartGroups(smartGroupBy) : []),
-    [audioEntries, trackMetaMap, playlists, smartGroupBy, activePagerIndex]
+    [songEntries, trackMetaMap, playlists, smartGroupBy, activePagerIndex]
   );
 
   const generatorAllGroups = useMemo(
     () => (showSmartGeneratorModal ? computeSmartGroups(generatorGroupBy) : []),
-    [audioEntries, trackMetaMap, playlists, generatorGroupBy, showSmartGeneratorModal]
+    [songEntries, trackMetaMap, playlists, generatorGroupBy, showSmartGeneratorModal]
   );
 
   const generatorCandidateGroups = useMemo(
@@ -864,54 +911,64 @@ export const AudioWorkspace: React.FC<AudioWorkspaceProps> = ({
 
   const resolvePlaylistEntries = (pl: UserPlaylist): DeviceFileEntry[] => {
     if (pl.isSmart && pl.smartRule) {
+      if (pl.smartRule.groupBy === 'recent-added') {
+        const cutoff = Date.now() - 7 * 24 * 60 * 60 * 1000;
+        const importTs = (e: DeviceFileEntry) => {
+          const m = getMeta(e);
+          return m.importedAt ?? m.addedAt ?? e.lastModified ?? 0;
+        };
+        return songEntries
+          .filter((e) => importTs(e) >= cutoff)
+          .sort((a, b) => importTs(b) - importTs(a));
+      }
       const targetKey = pl.smartRule.value.toLowerCase();
-      return audioEntries.filter(
+      return songEntries.filter(
         (e) => getTrackGroupInfo(e, pl.smartRule!.groupBy).key === targetKey
       );
     }
-    return pl.trackIds.map((id) => entryMap[id]).filter(Boolean);
+    return pl.trackIds.map((id) => songEntryMap[id]).filter(Boolean);
   };
 
-  // Derive folders containing audio files
+  // Derive folders containing normal song files (excluding audiobooks)
   const audioFolders = useMemo(() => {
     if (Math.abs(activePagerIndex - 5) > 1) return [];
     const map = new Map<string, DeviceFileEntry[]>();
-    for (const e of audioEntries) {
+    for (const e of songEntries) {
       const key = e.folderPath || 'Internal Storage';
       const arr = map.get(key) || [];
       arr.push(e);
       map.set(key, arr);
     }
     return Array.from(map.entries()).sort((a, b) => compareFolderPaths(a[0], b[0]));
-  }, [audioEntries, activePagerIndex]);
+  }, [songEntries, activePagerIndex]);
 
   const artistsList = useMemo(() => {
     if (Math.abs(activePagerIndex - 6) > 1) return [];
     const map = new Map<string, DeviceFileEntry[]>();
-    for (const e of audioEntries) {
+    for (const e of songEntries) {
       const artist = getMeta(e).artist || '<unknown>';
       const arr = map.get(artist) || [];
       arr.push(e);
       map.set(artist, arr);
     }
     return Array.from(map.entries()).sort((a, b) => compareNatural(a[0], b[0]));
-  }, [audioEntries, trackMetaMap, activePagerIndex]);
+  }, [songEntries, trackMetaMap, activePagerIndex]);
 
   const albumsList = useMemo(() => {
     if (Math.abs(activePagerIndex - 7) > 1) return [];
     const map = new Map<string, DeviceFileEntry[]>();
-    for (const e of audioEntries) {
+    for (const e of songEntries) {
       const album = getMeta(e).album || e.folderPath.split('/').pop() || 'Single';
       const arr = map.get(album) || [];
       arr.push(e);
       map.set(album, arr);
     }
     return Array.from(map.entries()).sort((a, b) => compareNatural(a[0], b[0]));
-  }, [audioEntries, trackMetaMap, activePagerIndex]);
+  }, [songEntries, trackMetaMap, activePagerIndex]);
 
   const totalDurationAll = useMemo(() => {
-    return audioEntries.reduce((acc, e) => acc + (getMeta(e).duration || 0), 0);
-  }, [audioEntries, trackMetaMap]);
+    return songEntries.reduce((acc, e) => acc + (getMeta(e).duration || 0), 0);
+  }, [songEntries, trackMetaMap]);
 
   const sortedVideoEntries = useMemo(() => {
     const effectiveSort: SortState =
@@ -926,15 +983,20 @@ export const AudioWorkspace: React.FC<AudioWorkspaceProps> = ({
     });
   }, [videoEntries, sortState]);
 
-  // Filtered song list when inside a sub-view
+  // Filtered song list when inside a sub-view (excludes audiobooks)
   const visibleSongs = useMemo(() => {
-    let list = [...audioEntries];
+    let list = [...songEntries];
 
     if (subTab === 'library' && activeFilter) {
       if (activeFilter === 'favorites') {
         list = list.filter((e) => getMeta(e).isFavorite);
       } else if (activeFilter === 'recent-added') {
-        list.sort((a, b) => (getMeta(b).addedAt || b.lastModified) - (getMeta(a).addedAt || a.lastModified));
+        const cutoff = Date.now() - 7 * 24 * 60 * 60 * 1000;
+        const importTs = (e: DeviceFileEntry) => {
+          const m = getMeta(e);
+          return m.importedAt ?? m.addedAt ?? e.lastModified ?? 0;
+        };
+        list = list.filter((e) => importTs(e) >= cutoff).sort((a, b) => importTs(b) - importTs(a));
       } else if (activeFilter === 'recent-played') {
         list = list
           .filter((e) => getMeta(e).lastPlayedAt > 0)
@@ -981,7 +1043,17 @@ export const AudioWorkspace: React.FC<AudioWorkspaceProps> = ({
       });
     }
 
-    if (activeFilter !== 'recent-added' && activeFilter !== 'recent-played' && activeFilter !== 'most-played') {
+    const isViewingRecentAddedPlaylist =
+      subTab === 'library' &&
+      Boolean(selectedPlaylistId) &&
+      playlists.find((p) => p.id === selectedPlaylistId)?.smartRule?.groupBy === 'recent-added';
+
+    if (
+      activeFilter !== 'recent-added' &&
+      activeFilter !== 'recent-played' &&
+      activeFilter !== 'most-played' &&
+      !isViewingRecentAddedPlaylist
+    ) {
       list = sortLibraryItems(list, sortState, {
         getLabel: (e) => getMeta(e).title,
         getDateAdded: (e) => getMeta(e).addedAt || e.lastModified,
@@ -995,7 +1067,7 @@ export const AudioWorkspace: React.FC<AudioWorkspaceProps> = ({
 
     return list;
   }, [
-    audioEntries,
+    songEntries,
     subTab,
     activeFilter,
     selectedSmartGroup,
@@ -1006,7 +1078,7 @@ export const AudioWorkspace: React.FC<AudioWorkspaceProps> = ({
     searchQuery,
     sortState,
     playlists,
-    entryMap,
+    songEntryMap,
     trackMetaMap,
   ]);
 
@@ -1015,7 +1087,7 @@ export const AudioWorkspace: React.FC<AudioWorkspaceProps> = ({
   const currentEntry = currentTrackId ? entryMap[currentTrackId] || null : null;
   const currentMeta = currentEntry ? getMeta(currentEntry) : null;
   const currentEffectiveDuration = duration > 0 ? duration : currentMeta?.duration || 0;
-  const isCurrentAudiobook = Boolean(currentEntry && isAudiobookDuration(currentEffectiveDuration));
+  const isCurrentAudiobook = Boolean(currentEntry && getMeta(currentEntry).isAudiobook);
 
   const cycleAudiobookSpeed = () => {
     const idx = AUDIOBOOK_SPEEDS.findIndex((s) => Math.abs(s - audiobookSpeed) < 0.01);
@@ -2124,7 +2196,7 @@ export const AudioWorkspace: React.FC<AudioWorkspaceProps> = ({
                       multiple
                       onChange={(e) => {
                         if (e.target.files && e.target.files.length > 0) {
-                          void onUploadAudioFiles(e.target.files);
+                          void onUploadAudioFiles(e.target.files, undefined, { allowVideos: true });
                           e.target.value = '';
                         }
                       }}
@@ -2292,10 +2364,14 @@ export const AudioWorkspace: React.FC<AudioWorkspaceProps> = ({
             >
               {Math.abs(activePagerIndex - 1) <= 1 && (
               <div className="mx-auto max-w-3xl">
-                {audioEntries.length === 0 ? (
+                {songEntries.length === 0 ? (
                   <div className="px-6 py-16 text-center">
                     <Music className="mx-auto h-10 w-10 text-zinc-600" />
-                    <p className="mt-3 text-sm text-zinc-300">No audio tracks loaded yet.</p>
+                    <p className="mt-3 text-sm text-zinc-300">
+                      {audioEntries.length > 0
+                        ? 'All tracks are currently inside Audiobooks.'
+                        : 'No audio tracks loaded yet.'}
+                    </p>
                     <button
                       type="button"
                       onClick={onOpenPermissions}
@@ -2420,7 +2496,7 @@ export const AudioWorkspace: React.FC<AudioWorkspaceProps> = ({
               )}
             </div>
 
-            {/* SLIDE 2: Audiobooks (Everything uploaded >15 min auto-leveled here) */}
+            {/* SLIDE 2: Audiobooks (Added manually & hidden from normal song views) */}
             <div
               className={`steady-scroll h-full w-full shrink-0 overflow-y-auto ${
                 currentEntry || smartPick.pickMode ? 'pb-24' : 'pb-6'
@@ -2446,12 +2522,40 @@ export const AudioWorkspace: React.FC<AudioWorkspaceProps> = ({
                       </h2>
                       <p className="font-mono text-[11px] text-zinc-400">
                         {audiobookEntries.length}{' '}
-                        {audiobookEntries.length === 1 ? 'audiobook' : 'audiobooks'} · Auto-leveled &gt;15 min
+                        {audiobookEntries.length === 1 ? 'audiobook' : 'audiobooks'} · Manual only · Hidden from Songs
                       </p>
                     </div>
                   </div>
 
-                  <div className="flex items-center gap-1.5">
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    {ambientAudioConfig && onUpdateAmbientAudioConfig && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setAmbienceSearch('');
+                          setShowAmbienceModal(true);
+                        }}
+                        title="Background Ambience Song Mixer"
+                        className={`flex min-h-[36px] max-w-[165px] items-center gap-1.5 rounded-full border px-3 text-xs font-semibold transition-colors ${
+                          ambientAudioConfig.enabled && ambientAudioConfig.trackId
+                            ? 'border-sky-400/50 bg-sky-500/20 text-sky-200'
+                            : 'border-white/15 bg-black/40 text-zinc-200 hover:bg-white/10'
+                        }`}
+                      >
+                        <Music
+                          className={`h-3.5 w-3.5 shrink-0 ${
+                            isAmbientPlaying ? 'animate-pulse text-sky-300' : ''
+                          }`}
+                        />
+                        <span className="truncate">
+                          {ambientAudioConfig.enabled &&
+                          ambientAudioConfig.trackId &&
+                          entryMap[ambientAudioConfig.trackId]
+                            ? getMeta(entryMap[ambientAudioConfig.trackId]).title
+                            : 'Ambience'}
+                        </span>
+                      </button>
+                    )}
                     <button
                       type="button"
                       onClick={cycleAudiobookSpeed}
@@ -2461,9 +2565,23 @@ export const AudioWorkspace: React.FC<AudioWorkspaceProps> = ({
                     >
                       {audiobookSpeed}×
                     </button>
+                    {songEntries.length > 0 && onSetTracksAudiobook && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setAudiobookPickSearch('');
+                          setAudiobookPickSelectedIds({});
+                          setShowAddAudiobookModal(true);
+                        }}
+                        className="flex min-h-[36px] items-center gap-1.5 rounded-full border border-white/15 bg-black/45 px-3 text-xs font-semibold text-zinc-100 hover:bg-white/10"
+                      >
+                        <Plus className="h-3.5 w-3.5" style={{ color: theme.accentLight }} />
+                        <span>Pick from Songs</span>
+                      </button>
+                    )}
                     <button
                       type="button"
-                      onClick={() => audiobookUploadInputRef.current?.click()}
+                      onClick={() => manualAudiobookUploadInputRef.current?.click()}
                       className="flex min-h-[36px] items-center gap-1.5 rounded-full px-3.5 text-xs font-semibold shadow-sm hover:opacity-95"
                       style={{
                         backgroundImage: accentGradient,
@@ -2485,15 +2603,29 @@ export const AudioWorkspace: React.FC<AudioWorkspaceProps> = ({
                       <BookOpen className="h-7 w-7" />
                     </div>
                     <h3 className="mt-4 font-display text-base font-semibold text-white">
-                      No Audiobooks Yet
+                      No Audiobooks Added Yet
                     </h3>
                     <p className="mx-auto mt-1.5 max-w-sm text-xs leading-relaxed text-zinc-400">
-                      Every audio file you upload above 15 minutes (.mp3, .m4b, .m4a, .aac, .flac, .ogg, .opus) is automatically leveled here with resume memory, speed control, and bookmarks.
+                      Audiobooks are added manually so your music stays separated. Upload an audiobook file here or pick existing tracks from Songs — anything added here will stay hidden from the normal song player.
                     </p>
                     <div className="mt-5 flex flex-wrap items-center justify-center gap-2.5">
+                      {songEntries.length > 0 && onSetTracksAudiobook && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setAudiobookPickSearch('');
+                            setAudiobookPickSelectedIds({});
+                            setShowAddAudiobookModal(true);
+                          }}
+                          className="flex min-h-[42px] items-center gap-2 rounded-xl border border-zinc-700 bg-zinc-900 px-4 text-xs font-semibold text-zinc-100 hover:bg-zinc-800"
+                        >
+                          <Plus className="h-4 w-4" style={{ color: theme.accentLight }} />
+                          <span>Pick from Songs</span>
+                        </button>
+                      )}
                       <button
                         type="button"
-                        onClick={() => audiobookUploadInputRef.current?.click()}
+                        onClick={() => manualAudiobookUploadInputRef.current?.click()}
                         className="flex min-h-[42px] items-center gap-2 rounded-xl px-4 text-xs font-semibold"
                         style={{
                           backgroundImage: accentGradient,
@@ -2501,7 +2633,7 @@ export const AudioWorkspace: React.FC<AudioWorkspaceProps> = ({
                         }}
                       >
                         <Upload className="h-4 w-4" />
-                        <span>Upload Audio / Audiobook</span>
+                        <span>Upload Audiobook</span>
                       </button>
                       <button
                         type="button"
@@ -2646,7 +2778,7 @@ export const AudioWorkspace: React.FC<AudioWorkspaceProps> = ({
                       );
                     })()}
 
-                    {/* All Auto-Leveled Audiobooks */}
+                    {/* All Manual Audiobooks */}
                     <div className="divide-y divide-white/5 overflow-hidden rounded-2xl border border-white/10 bg-black/25">
                       {audiobookEntries.map((entry) => {
                         const meta = getMeta(entry);
@@ -2972,37 +3104,41 @@ export const AudioWorkspace: React.FC<AudioWorkspaceProps> = ({
                   {
                     id: 'all' as AudioLibraryFilter,
                     label: 'All songs',
-                    count: audioEntries.length,
+                    count: songEntries.length,
                     icon: <ListMusic className="h-5 w-5 text-zinc-100" />,
                   },
                   {
                     id: 'favorites' as AudioLibraryFilter,
                     label: 'Favorites',
-                    count: audioEntries.filter((e) => getMeta(e).isFavorite).length,
+                    count: songEntries.filter((e) => getMeta(e).isFavorite).length,
                     icon: <Heart className="h-5 w-5 text-zinc-100" />,
                   },
                   {
                     id: 'recent-added' as AudioLibraryFilter,
-                    label: 'Recently added',
-                    count: audioEntries.length,
+                    label: 'Recently added (7d)',
+                    count: songEntries.filter((e) => {
+                      const m = getMeta(e);
+                      const ts = m.importedAt ?? m.addedAt ?? e.lastModified ?? 0;
+                      return ts >= Date.now() - 7 * 24 * 60 * 60 * 1000;
+                    }).length,
                     icon: <Clock className="h-5 w-5 text-zinc-100" />,
                   },
                   {
                     id: 'recent-played' as AudioLibraryFilter,
                     label: 'Recently played',
-                    count: audioEntries.filter((e) => getMeta(e).lastPlayedAt > 0).length,
+                    count: songEntries.filter((e) => getMeta(e).lastPlayedAt > 0).length,
                     icon: <History className="h-5 w-5 text-zinc-100" />,
                   },
                   {
                     id: 'most-played' as AudioLibraryFilter,
                     label: 'Most played',
-                    count: audioEntries.filter((e) => getMeta(e).playCount > 0).length,
+                    count: songEntries.filter((e) => getMeta(e).playCount > 0).length,
                     icon: <Flame className="h-5 w-5 text-zinc-100" />,
                   },
                   {
                     id: 'not-played' as AudioLibraryFilter,
                     label: 'Not played',
-                    count: audioEntries.filter((e) => getMeta(e).playCount === 0).length,
+                    count: songEntries.filter((e) => getMeta(e).playCount === 0).length,
                     icon: <Ban className="h-5 w-5 text-zinc-100" />,
                   },
                 ].map((row) => (
@@ -3220,7 +3356,9 @@ export const AudioWorkspace: React.FC<AudioWorkspaceProps> = ({
                             onClick={() => setSelectedPlaylistId(pl.id)}
                             className="flex min-w-0 flex-1 items-center gap-4 py-2 text-left hover:text-white"
                           >
-                            {pl.isSmart ? (
+                            {pl.smartRule?.groupBy === 'recent-added' ? (
+                              <Clock className="h-5 w-5 shrink-0 text-amber-300" />
+                            ) : pl.isSmart ? (
                               <Sparkles className="h-5 w-5 shrink-0 text-violet-400" />
                             ) : (
                               <ListMusic className="h-5 w-5 shrink-0 text-zinc-300" />
@@ -3230,8 +3368,16 @@ export const AudioWorkspace: React.FC<AudioWorkspaceProps> = ({
                                 {pl.name}
                               </span>
                               {pl.isSmart && pl.smartRule && (
-                                <span className="block font-mono text-[10px] uppercase tracking-wider text-violet-400">
-                                  Smart · {pl.smartRule.groupBy}
+                                <span
+                                  className={`block font-mono text-[10px] uppercase tracking-wider ${
+                                    pl.smartRule.groupBy === 'recent-added'
+                                      ? 'text-amber-300'
+                                      : 'text-violet-400'
+                                  }`}
+                                >
+                                  {pl.smartRule.groupBy === 'recent-added'
+                                    ? 'Auto · Last 7 days'
+                                    : `Smart · ${pl.smartRule.groupBy}`}
                                 </span>
                               )}
                             </div>
@@ -3239,14 +3385,16 @@ export const AudioWorkspace: React.FC<AudioWorkspaceProps> = ({
                               {resolvedCount}
                             </span>
                           </button>
-                          <button
-                            type="button"
-                            onClick={() => onDeletePlaylist(pl.id)}
-                            aria-label={`Delete playlist ${pl.name}`}
-                            className="flex min-h-[40px] min-w-[40px] items-center justify-center rounded-full text-zinc-500 hover:text-red-400"
-                          >
-                            <Trash2 className="h-4 w-4" />
-                          </button>
+                          {pl.id !== 'smart:recent-added-7d' && (
+                            <button
+                              type="button"
+                              onClick={() => onDeletePlaylist(pl.id)}
+                              aria-label={`Delete playlist ${pl.name}`}
+                              className="flex min-h-[40px] min-w-[40px] items-center justify-center rounded-full text-zinc-500 hover:text-red-400"
+                            >
+                              <Trash2 className="h-4 w-4" />
+                            </button>
+                          )}
                         </div>
                       );
                     })}
@@ -3269,7 +3417,7 @@ export const AudioWorkspace: React.FC<AudioWorkspaceProps> = ({
                   <div>
                     <h2 className="font-display text-lg font-semibold text-white">Internal Storage</h2>
                     <p className="mt-1 font-mono text-xs text-zinc-400">
-                      {audioFolders.length} folders · {audioEntries.length} songs · {formatDuration(totalDurationAll)}
+                      {audioFolders.length} folders · {songEntries.length} songs · {formatDuration(totalDurationAll)}
                     </p>
                   </div>
                   <div className="flex items-center gap-2">
@@ -3637,6 +3785,23 @@ export const AudioWorkspace: React.FC<AudioWorkspaceProps> = ({
                     <Plus className="h-3.5 w-3.5" />
                     <span>Playlist</span>
                   </button>
+
+                  {onSetTracksAudiobook && (
+                    <button
+                      type="button"
+                      disabled={pickedAudioEntries.length === 0}
+                      onClick={() => {
+                        const ids = pickedAudioEntries.map((e) => e.id);
+                        if (ids.length === 0) return;
+                        void onSetTracksAudiobook(ids, subTab !== 'audiobooks');
+                        smartPick.exitPickMode();
+                      }}
+                      className="flex min-h-[38px] shrink-0 items-center gap-1.5 rounded-xl px-2.5 text-xs font-medium text-orange-200 hover:bg-white/10 disabled:opacity-35 whitespace-nowrap"
+                    >
+                      <BookOpen className="h-3.5 w-3.5" />
+                      <span>{subTab === 'audiobooks' ? 'To Songs' : 'Audiobook'}</span>
+                    </button>
+                  )}
                 </>
               )}
 
@@ -3864,18 +4029,40 @@ export const AudioWorkspace: React.FC<AudioWorkspaceProps> = ({
                         <ChevronDown className="h-7 w-7 stroke-[2.2]" />
                       </button>
 
-                      <button
-                        type="button"
-                        onClick={() => {
-                          clearArtControlsTimer();
-                          setFullBleedArt(false);
-                        }}
-                        aria-label="Switch to card layout"
-                        title="Card Layout"
-                        className="flex h-10 w-10 items-center justify-center rounded-full text-white/75 transition-colors hover:bg-white/15 hover:text-white"
-                      >
-                        <Minimize2 className="h-4.5 w-4.5" />
-                      </button>
+                      <div className="flex items-center gap-1">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            clearArtControlsTimer();
+                            setShowSleepTimerModal(true);
+                          }}
+                          aria-label="Sleep timer"
+                          title="Sleep Timer"
+                          className={`flex h-10 items-center gap-1 rounded-full px-2.5 transition-colors hover:bg-white/15 ${
+                            sleepTimerRemainingSec !== null ? 'text-amber-300' : 'text-white/80 hover:text-white'
+                          }`}
+                        >
+                          <Timer className="h-4.5 w-4.5" />
+                          {sleepTimerRemainingSec !== null && (
+                            <span className="font-mono text-[11px] font-semibold tabular-nums">
+                              {formatCountdown(sleepTimerRemainingSec)}
+                            </span>
+                          )}
+                        </button>
+
+                        <button
+                          type="button"
+                          onClick={() => {
+                            clearArtControlsTimer();
+                            setFullBleedArt(false);
+                          }}
+                          aria-label="Switch to card layout"
+                          title="Card Layout"
+                          className="flex h-10 w-10 items-center justify-center rounded-full text-white/75 transition-colors hover:bg-white/15 hover:text-white"
+                        >
+                          <Minimize2 className="h-4.5 w-4.5" />
+                        </button>
+                      </div>
                     </div>
 
                     {/* Lower Controls Cluster (Title, Actions, Scrubber, Transport, Bottom Bar) */}
@@ -4088,22 +4275,52 @@ export const AudioWorkspace: React.FC<AudioWorkspaceProps> = ({
                         </button>
 
                         <div className="flex items-center gap-2">
-                          <button
-                            type="button"
-                            onClick={() => {
-                              bumpArtControlsTimer();
-                              onToggleShuffle();
-                            }}
-                            aria-label={`Shuffle ${shuffle ? 'On' : 'Off'}`}
-                            className={`flex h-9 items-center gap-1.5 rounded-full px-3 text-xs font-semibold transition-colors ${
-                              shuffle
-                                ? 'bg-white text-zinc-950'
-                                : 'bg-white/15 text-white hover:bg-white/25'
-                            }`}
-                          >
-                            <Shuffle className="h-3.5 w-3.5" />
-                            <span>{shuffle ? 'Shuffle' : 'Shuffle'}</span>
-                          </button>
+                          {isCurrentAudiobook && ambientAudioConfig && onUpdateAmbientAudioConfig ? (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                clearArtControlsTimer();
+                                setAmbienceSearch('');
+                                setShowAmbienceModal(true);
+                              }}
+                              aria-label="Background ambience song"
+                              className={`flex h-9 max-w-[150px] items-center gap-1.5 rounded-full px-3 text-xs font-semibold transition-colors ${
+                                ambientAudioConfig.enabled && ambientAudioConfig.trackId
+                                  ? 'bg-sky-400 text-zinc-950'
+                                  : 'bg-white/15 text-white hover:bg-white/25'
+                              }`}
+                            >
+                              <Music
+                                className={`h-3.5 w-3.5 shrink-0 ${
+                                  isAmbientPlaying ? 'animate-pulse' : ''
+                                }`}
+                              />
+                              <span className="truncate">
+                                {ambientAudioConfig.enabled &&
+                                ambientAudioConfig.trackId &&
+                                entryMap[ambientAudioConfig.trackId]
+                                  ? getMeta(entryMap[ambientAudioConfig.trackId]).title
+                                  : 'Ambience'}
+                              </span>
+                            </button>
+                          ) : (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                bumpArtControlsTimer();
+                                onToggleShuffle();
+                              }}
+                              aria-label={`Shuffle ${shuffle ? 'On' : 'Off'}`}
+                              className={`flex h-9 items-center gap-1.5 rounded-full px-3 text-xs font-semibold transition-colors ${
+                                shuffle
+                                  ? 'bg-white text-zinc-950'
+                                  : 'bg-white/15 text-white hover:bg-white/25'
+                              }`}
+                            >
+                              <Shuffle className="h-3.5 w-3.5" />
+                              <span>{shuffle ? 'Shuffle' : 'Shuffle'}</span>
+                            </button>
+                          )}
 
                           <button
                             type="button"
@@ -4523,6 +4740,34 @@ export const AudioWorkspace: React.FC<AudioWorkspaceProps> = ({
                           <Bookmark className="h-3.5 w-3.5" />
                           <span>{currentMeta.bookmarks?.length || 0}</span>
                         </button>
+                        {ambientAudioConfig && onUpdateAmbientAudioConfig && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setAmbienceSearch('');
+                              setShowAmbienceModal(true);
+                            }}
+                            aria-label="Background ambience song"
+                            className="flex min-h-[38px] items-center gap-1 rounded-full px-3 text-xs font-medium transition-colors"
+                            style={{
+                              backgroundColor:
+                                ambientAudioConfig.enabled && ambientAudioConfig.trackId
+                                  ? theme.accent
+                                  : effectivePalette.pillBg,
+                              color:
+                                ambientAudioConfig.enabled && ambientAudioConfig.trackId
+                                  ? theme.accentContrastText
+                                  : effectivePalette.text,
+                            }}
+                          >
+                            <Music
+                              className={`h-3.5 w-3.5 ${
+                                isAmbientPlaying ? 'animate-pulse' : ''
+                              }`}
+                            />
+                            <span>Ambience</span>
+                          </button>
+                        )}
                       </>
                     ) : (
                       <>
@@ -4573,7 +4818,7 @@ export const AudioWorkspace: React.FC<AudioWorkspaceProps> = ({
         </div>
       )}
 
-      {/* Hidden Audio/Audiobook File Input used by Audiobooks tab, Folder Upload & empty state */}
+      {/* Hidden Audio File Input used by Folder Upload & empty state */}
       <input
         ref={audiobookUploadInputRef}
         type="file"
@@ -4585,7 +4830,29 @@ export const AudioWorkspace: React.FC<AudioWorkspaceProps> = ({
           const target = uploadTargetFolderRef.current;
           uploadTargetFolderRef.current = undefined;
           if (files && files.length > 0) {
-            void onUploadAudioFiles(files, target);
+            void onUploadAudioFiles(files, target, {
+              allowVideos: false,
+              markAsAudiobook: false,
+            });
+          }
+          e.target.value = '';
+        }}
+      />
+
+      {/* Hidden Manual Audiobook File Input (used specifically inside Audiobooks tab) */}
+      <input
+        ref={manualAudiobookUploadInputRef}
+        type="file"
+        multiple
+        accept="audio/*,.mp3,.m4a,.m4b,.aac,.flac,.wav,.ogg,.oga,.opus,.weba,.wma"
+        className="hidden"
+        onChange={(e) => {
+          const files = e.target.files;
+          if (files && files.length > 0) {
+            void onUploadAudioFiles(files, undefined, {
+              allowVideos: false,
+              markAsAudiobook: true,
+            });
           }
           e.target.value = '';
         }}
@@ -4607,7 +4874,7 @@ export const AudioWorkspace: React.FC<AudioWorkspaceProps> = ({
         }}
       />
 
-      {/* Hidden Upload Folder Input (keeps uploaded songs inside their original folders) */}
+      {/* Hidden Upload Folder Input (keeps uploaded songs inside their original folders, skips videos) */}
       <input
         ref={uploadFolderInputRef}
         type="file"
@@ -4619,7 +4886,7 @@ export const AudioWorkspace: React.FC<AudioWorkspaceProps> = ({
           const target = uploadTargetFolderRef.current;
           uploadTargetFolderRef.current = undefined;
           if (files && files.length > 0) {
-            void onUploadAudioFiles(files, target);
+            void onUploadAudioFiles(files, target, { allowVideos: false });
           }
           e.target.value = '';
         }}
@@ -4725,6 +4992,60 @@ export const AudioWorkspace: React.FC<AudioWorkspaceProps> = ({
                 <span>Add to playlist</span>
               </button>
 
+              {onSetTracksAudiobook && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    const currentlyBook = Boolean(getMeta(actionTrack).isAudiobook);
+                    void onSetTracksAudiobook([actionTrack.id], !currentlyBook);
+                    setActionTrack(null);
+                  }}
+                  className="flex min-h-[48px] w-full items-center gap-3 rounded-xl px-3 text-sm text-zinc-100 hover:bg-zinc-800"
+                >
+                  <BookOpen className="h-4 w-4 text-orange-400" />
+                  <span>
+                    {getMeta(actionTrack).isAudiobook
+                      ? 'Move back to Songs'
+                      : 'Move to Audiobooks (hide from Songs)'}
+                  </span>
+                </button>
+              )}
+
+              {onSetSongAsAmbience && !getMeta(actionTrack).isAudiobook && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    onSetSongAsAmbience(actionTrack.id);
+                    setActionTrack(null);
+                  }}
+                  className="flex min-h-[48px] w-full items-center justify-between gap-3 rounded-xl px-3 text-left text-sm text-zinc-100 hover:bg-zinc-800"
+                >
+                  <span className="flex items-center gap-3">
+                    <Music className="h-4 w-4 text-sky-400" />
+                    <span>Play as ambience in background</span>
+                  </span>
+                  {ambientAudioConfig?.trackId === actionTrack.id && ambientAudioConfig.enabled && (
+                    <span className="rounded-md bg-sky-500/20 px-2 py-0.5 font-mono text-[10px] text-sky-300">
+                      Active
+                    </span>
+                  )}
+                </button>
+              )}
+
+              {onSetSongAsBackground && !getMeta(actionTrack).isAudiobook && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    onSetSongAsBackground(actionTrack.id);
+                    setActionTrack(null);
+                  }}
+                  className="flex min-h-[48px] w-full items-center gap-3 rounded-xl px-3 text-sm text-zinc-100 hover:bg-zinc-800"
+                >
+                  <Wallpaper className="h-4 w-4 text-sky-400" />
+                  <span>Put song cover as wallpaper</span>
+                </button>
+              )}
+
               {selectedPlaylistId &&
                 !playlists.find((p) => p.id === selectedPlaylistId)?.isSmart && (
                   <button
@@ -4740,7 +5061,7 @@ export const AudioWorkspace: React.FC<AudioWorkspaceProps> = ({
                   </button>
                 )}
 
-              {isAudiobookDuration(getMeta(actionTrack).duration) &&
+              {Boolean(getMeta(actionTrack).isAudiobook) &&
                 ((getMeta(actionTrack).resumePositionSec || 0) > 0 ||
                   getMeta(actionTrack).completed) && (
                   <button
@@ -5329,28 +5650,399 @@ export const AudioWorkspace: React.FC<AudioWorkspaceProps> = ({
                 </span>
               </button>
 
-              <button
-                type="button"
-                onClick={() => {
-                  setShowPlayerSettings(false);
-                  setShowSleepTimerModal(true);
-                }}
-                className="flex min-h-[46px] w-full items-center justify-between gap-3 rounded-xl border border-zinc-800 bg-zinc-950 px-3.5 text-sm text-zinc-100 hover:bg-zinc-900"
-              >
-                <span className="flex items-center gap-3">
-                  <Timer className="h-4 w-4 text-amber-400" />
-                  <span>Sleep Timer</span>
-                </span>
-                <span
-                  className={`font-mono text-xs ${
-                    sleepTimerRemainingSec !== null ? 'font-semibold text-amber-300' : 'text-zinc-500'
-                  }`}
-                >
-                  {sleepTimerRemainingSec !== null
-                    ? formatCountdown(sleepTimerRemainingSec)
-                    : 'Off'}
-                </span>
-              </button>
+              <div className="space-y-2.5 rounded-xl border border-zinc-800 bg-zinc-950 p-3.5">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-2.5">
+                    <Timer className="h-4 w-4 shrink-0 text-amber-400" />
+                    <span className="text-sm font-medium text-zinc-100">Sleep Timer</span>
+                    {sleepTimerRemainingSec !== null && (
+                      <span className="rounded-md bg-amber-500/15 px-2 py-0.5 font-mono text-[11px] font-semibold tabular-nums text-amber-300">
+                        {formatCountdown(sleepTimerRemainingSec)}
+                      </span>
+                    )}
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setShowPlayerSettings(false);
+                      setShowSleepTimerModal(true);
+                    }}
+                    className="rounded-lg px-2 py-1 font-mono text-[11px] font-medium text-zinc-400 transition-colors hover:bg-zinc-900 hover:text-amber-300"
+                  >
+                    Custom
+                  </button>
+                </div>
+
+                <div className="grid grid-cols-4 gap-2">
+                  {[15, 30, 45, 60].map((mins) => (
+                    <button
+                      key={mins}
+                      type="button"
+                      onClick={() => onStartSleepTimer(mins)}
+                      className="min-h-[38px] rounded-xl border border-zinc-800 bg-zinc-900 px-2 font-mono text-xs font-medium text-zinc-200 transition-colors hover:border-amber-500/50 hover:bg-amber-500/15 hover:text-amber-300 active:scale-95"
+                    >
+                      {mins}m
+                    </button>
+                  ))}
+                </div>
+
+                {sleepTimerRemainingSec !== null && (
+                  <div className="grid grid-cols-2 gap-2 pt-0.5">
+                    <button
+                      type="button"
+                      onClick={() => onExtendSleepTimer(5)}
+                      className="min-h-[36px] rounded-xl border border-amber-500/35 bg-amber-500/15 px-3 font-mono text-xs font-semibold text-amber-200 hover:bg-amber-500/25"
+                    >
+                      +5m
+                    </button>
+                    <button
+                      type="button"
+                      onClick={onCancelSleepTimer}
+                      className="min-h-[36px] rounded-xl border border-zinc-800 bg-zinc-900 px-3 text-xs font-medium text-zinc-300 hover:bg-zinc-800 hover:text-red-300"
+                    >
+                      Turn Off
+                    </button>
+                  </div>
+                )}
+              </div>
+
+              {ambientAudioConfig && onUpdateAmbientAudioConfig && (
+                <div className="space-y-3 rounded-xl border border-zinc-800 bg-zinc-950 p-3.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex min-w-0 items-center gap-2.5">
+                      <Music
+                        className={`h-4 w-4 shrink-0 text-sky-400 ${
+                          isAmbientPlaying ? 'animate-pulse' : ''
+                        }`}
+                      />
+                      <div className="min-w-0">
+                        <span className="block text-sm font-medium text-zinc-100">
+                          Background Ambience Song
+                        </span>
+                        <span className="block truncate text-[11px] text-zinc-400">
+                          {ambientAudioConfig.trackId && entryMap[ambientAudioConfig.trackId]
+                            ? `${getMeta(entryMap[ambientAudioConfig.trackId]).title}${
+                                isAmbientPlaying ? ' · Playing' : ''
+                              }`
+                            : 'Play a song softly behind audiobooks'}
+                        </span>
+                      </div>
+                    </div>
+
+                    <button
+                      type="button"
+                      onClick={() => {
+                        if (!ambientAudioConfig.trackId) {
+                          setShowPlayerSettings(false);
+                          setAmbienceSearch('');
+                          setShowAmbienceModal(true);
+                        } else {
+                          onUpdateAmbientAudioConfig({
+                            ...ambientAudioConfig,
+                            enabled: !ambientAudioConfig.enabled,
+                          });
+                        }
+                      }}
+                      aria-label={
+                        ambientAudioConfig.enabled ? 'Disable ambience' : 'Enable ambience'
+                      }
+                      className={`inline-flex h-6 w-11 shrink-0 items-center rounded-full p-0.5 transition-colors ${
+                        ambientAudioConfig.enabled && ambientAudioConfig.trackId
+                          ? 'justify-end bg-sky-500'
+                          : 'justify-start bg-zinc-700'
+                      }`}
+                    >
+                      <span className="h-5 w-5 rounded-full bg-white shadow" />
+                    </button>
+                  </div>
+
+                  {ambientAudioConfig.trackId && (
+                    <div className="space-y-2.5 border-t border-zinc-800/80 pt-2.5">
+                      <div>
+                        <div className="mb-1 flex justify-between text-[11px] text-zinc-400">
+                          <span>Ambience Volume</span>
+                          <span className="font-mono">
+                            {Math.round(ambientAudioConfig.volume * 100)}%
+                          </span>
+                        </div>
+                        <input
+                          type="range"
+                          min={0}
+                          max={100}
+                          value={Math.round(ambientAudioConfig.volume * 100)}
+                          onChange={(e) =>
+                            onUpdateAmbientAudioConfig({
+                              ...ambientAudioConfig,
+                              volume: Number(e.target.value) / 100,
+                            })
+                          }
+                          className="w-full accent-sky-400"
+                        />
+                      </div>
+
+                      <div className="grid grid-cols-3 gap-1.5">
+                        {(
+                          [
+                            { id: 'with-audiobook', label: 'Audiobook' },
+                            { id: 'while-playing', label: 'Any Audio' },
+                            { id: 'always', label: 'Always On' },
+                          ] as { id: AmbientAudioPlayMode; label: string }[]
+                        ).map((m) => (
+                          <button
+                            key={m.id}
+                            type="button"
+                            onClick={() =>
+                              onUpdateAmbientAudioConfig({
+                                ...ambientAudioConfig,
+                                enabled: true,
+                                playMode: m.id,
+                              })
+                            }
+                            className={`min-h-[34px] rounded-xl border px-1.5 text-[11px] font-medium transition-colors ${
+                              ambientAudioConfig.playMode === m.id
+                                ? 'border-sky-500/60 bg-sky-500/20 text-sky-200'
+                                : 'border-zinc-800 bg-zinc-900 text-zinc-300 hover:bg-zinc-800'
+                            }`}
+                          >
+                            {m.label}
+                          </button>
+                        ))}
+                      </div>
+
+                      <div className="flex items-center justify-between gap-2">
+                        <button
+                          type="button"
+                          onClick={() =>
+                            onUpdateAmbientAudioConfig({
+                              ...ambientAudioConfig,
+                              loop: !ambientAudioConfig.loop,
+                            })
+                          }
+                          className={`min-h-[32px] rounded-xl border px-3 text-[11px] font-medium ${
+                            ambientAudioConfig.loop
+                              ? 'border-sky-500/50 bg-sky-500/15 text-sky-200'
+                              : 'border-zinc-800 bg-zinc-900 text-zinc-400'
+                          }`}
+                        >
+                          Loop: {ambientAudioConfig.loop ? 'On' : 'Off'}
+                        </button>
+                        <div className="flex items-center gap-1">
+                          {[0.75, 0.85, 1, 1.15].map((spd) => (
+                            <button
+                              key={spd}
+                              type="button"
+                              onClick={() =>
+                                onUpdateAmbientAudioConfig({
+                                  ...ambientAudioConfig,
+                                  playbackRate: spd,
+                                })
+                              }
+                              className={`min-h-[32px] rounded-lg border px-2 font-mono text-[10px] font-medium ${
+                                Math.abs(ambientAudioConfig.playbackRate - spd) < 0.02
+                                  ? 'border-sky-500/50 bg-sky-500/20 text-sky-200'
+                                  : 'border-zinc-800 bg-zinc-900 text-zinc-400 hover:text-white'
+                              }`}
+                            >
+                              {spd}×
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+                    </div>
+                  )}
+
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setShowPlayerSettings(false);
+                      setAmbienceSearch('');
+                      setShowAmbienceModal(true);
+                    }}
+                    className="flex min-h-[38px] w-full items-center justify-center gap-2 rounded-xl border border-zinc-800 bg-zinc-900 text-xs font-medium text-sky-300 hover:bg-zinc-800"
+                  >
+                    <Music className="h-3.5 w-3.5" />
+                    <span>
+                      {ambientAudioConfig.trackId
+                        ? 'Change Background Ambience Song'
+                        : 'Pick Song for Background Ambience'}
+                    </span>
+                  </button>
+                </div>
+              )}
+
+              {wallpaperConfig && onUpdateWallpaperConfig && (
+                <div className="space-y-3 rounded-xl border border-zinc-800 bg-zinc-950 p-3.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-2.5">
+                      <Wallpaper className="h-4 w-4 shrink-0 text-sky-400" />
+                      <div>
+                        <span className="block text-sm font-medium text-zinc-100">
+                          Background Wallpaper (Visual)
+                        </span>
+                        <span className="block text-[11px] text-zinc-400">
+                          {wallpaperConfig.scope === 'off'
+                            ? 'Off — using dark theme'
+                            : wallpaperConfig.source === 'current-song'
+                              ? 'Following playing song art'
+                              : wallpaperConfig.source === 'pinned-song' &&
+                                  wallpaperConfig.songTrackId
+                                ? `Pinned: ${
+                                    entryMap[wallpaperConfig.songTrackId]
+                                      ? getMeta(entryMap[wallpaperConfig.songTrackId]).title
+                                      : 'Selected song'
+                                  }`
+                                : 'Using 4K / GIF wallpaper'}
+                        </span>
+                      </div>
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-3 gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() =>
+                        onUpdateWallpaperConfig({ ...wallpaperConfig, scope: 'off' })
+                      }
+                      className={`min-h-[36px] rounded-xl border text-xs font-medium transition-colors ${
+                        wallpaperConfig.scope === 'off'
+                          ? 'border-sky-500/60 bg-sky-500/20 text-sky-200'
+                          : 'border-zinc-800 bg-zinc-900 text-zinc-300 hover:bg-zinc-800'
+                      }`}
+                    >
+                      Off
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        onUpdateWallpaperConfig({
+                          ...wallpaperConfig,
+                          source: 'current-song',
+                          songTrackId: null,
+                          scope:
+                            wallpaperConfig.scope === 'off' ? 'audio' : wallpaperConfig.scope,
+                        })
+                      }
+                      className={`min-h-[36px] rounded-xl border text-xs font-medium transition-colors ${
+                        wallpaperConfig.scope !== 'off' &&
+                        wallpaperConfig.source === 'current-song'
+                          ? 'border-sky-500/60 bg-sky-500/20 text-sky-200'
+                          : 'border-zinc-800 bg-zinc-900 text-zinc-300 hover:bg-zinc-800'
+                      }`}
+                    >
+                      Follow Song
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        if (wallpaperConfig.activeWallpaperId) {
+                          onUpdateWallpaperConfig({
+                            ...wallpaperConfig,
+                            source: 'wallpaper',
+                            songTrackId: null,
+                            scope:
+                              wallpaperConfig.scope === 'off' ? 'audio' : wallpaperConfig.scope,
+                          });
+                        } else {
+                          setShowPlayerSettings(false);
+                          onOpenWorkspace('wallpapers');
+                        }
+                      }}
+                      className={`min-h-[36px] rounded-xl border text-xs font-medium transition-colors ${
+                        wallpaperConfig.scope !== 'off' &&
+                        (wallpaperConfig.source || 'wallpaper') === 'wallpaper'
+                          ? 'border-sky-500/60 bg-sky-500/20 text-sky-200'
+                          : 'border-zinc-800 bg-zinc-900 text-zinc-300 hover:bg-zinc-800'
+                      }`}
+                    >
+                      Wallpaper
+                    </button>
+                  </div>
+
+                  {wallpaperConfig.scope !== 'off' && (
+                    <div className="space-y-2.5 border-t border-zinc-800/80 pt-2.5">
+                      <div>
+                        <div className="mb-1 flex justify-between text-[11px] text-zinc-400">
+                          <span>Background Dimming</span>
+                          <span className="font-mono">{wallpaperConfig.dimOpacity}%</span>
+                        </div>
+                        <input
+                          type="range"
+                          min={0}
+                          max={90}
+                          value={wallpaperConfig.dimOpacity}
+                          onChange={(e) =>
+                            onUpdateWallpaperConfig({
+                              ...wallpaperConfig,
+                              dimOpacity: Number(e.target.value),
+                            })
+                          }
+                          className="w-full accent-sky-400"
+                        />
+                      </div>
+
+                      <div>
+                        <div className="mb-1 flex justify-between text-[11px] text-zinc-400">
+                          <span>Background Blur</span>
+                          <span className="font-mono">{wallpaperConfig.blurPx}px</span>
+                        </div>
+                        <input
+                          type="range"
+                          min={0}
+                          max={24}
+                          value={wallpaperConfig.blurPx}
+                          onChange={(e) =>
+                            onUpdateWallpaperConfig({
+                              ...wallpaperConfig,
+                              blurPx: Number(e.target.value),
+                            })
+                          }
+                          className="w-full accent-sky-400"
+                        />
+                      </div>
+
+                      <div className="grid grid-cols-2 gap-2">
+                        <button
+                          type="button"
+                          onClick={() =>
+                            onUpdateWallpaperConfig({
+                              ...wallpaperConfig,
+                              fit: wallpaperConfig.fit === 'cover' ? 'contain' : 'cover',
+                            })
+                          }
+                          className="min-h-[34px] rounded-xl border border-zinc-800 bg-zinc-900 px-2.5 text-[11px] font-medium text-zinc-200 hover:bg-zinc-800"
+                        >
+                          Fit: {wallpaperConfig.fit === 'cover' ? 'Fill Screen' : 'Fit Whole Art'}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            onUpdateWallpaperConfig({
+                              ...wallpaperConfig,
+                              scope:
+                                wallpaperConfig.scope === 'global' ? 'audio' : 'global',
+                            })
+                          }
+                          className="min-h-[34px] rounded-xl border border-zinc-800 bg-zinc-900 px-2.5 text-[11px] font-medium text-zinc-200 hover:bg-zinc-800"
+                        >
+                          Scope: {wallpaperConfig.scope === 'global' ? 'Everywhere' : 'Player'}
+                        </button>
+                      </div>
+                    </div>
+                  )}
+
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setShowPlayerSettings(false);
+                      onOpenWorkspace('wallpapers');
+                    }}
+                    className="flex min-h-[38px] w-full items-center justify-center gap-2 rounded-xl border border-zinc-800 bg-zinc-900 text-xs font-medium text-sky-300 hover:bg-zinc-800"
+                  >
+                    <Wallpaper className="h-3.5 w-3.5" />
+                    <span>Pick Specific Song or 4K Wallpaper</span>
+                  </button>
+                </div>
+              )}
 
               {currentEntry && (
                 <button
@@ -5366,17 +6058,19 @@ export const AudioWorkspace: React.FC<AudioWorkspaceProps> = ({
                 </button>
               )}
 
-              <button
-                type="button"
-                onClick={() => {
-                  setShowPlayerSettings(false);
-                  onOpenWorkspace('wallpapers');
-                }}
-                className="flex min-h-[46px] w-full items-center gap-3 rounded-xl border border-zinc-800 bg-zinc-950 px-3.5 text-sm text-zinc-100 hover:bg-zinc-900"
-              >
-                <Wallpaper className="h-4 w-4 text-sky-400" />
-                <span>4K / GIF Wallpapers</span>
-              </button>
+              {!wallpaperConfig && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setShowPlayerSettings(false);
+                    onOpenWorkspace('wallpapers');
+                  }}
+                  className="flex min-h-[46px] w-full items-center gap-3 rounded-xl border border-zinc-800 bg-zinc-950 px-3.5 text-sm text-zinc-100 hover:bg-zinc-900"
+                >
+                  <Wallpaper className="h-4 w-4 text-sky-400" />
+                  <span>4K / GIF Wallpapers</span>
+                </button>
+              )}
 
               <button
                 type="button"
@@ -5744,6 +6438,480 @@ export const AudioWorkspace: React.FC<AudioWorkspaceProps> = ({
                 </button>
               </div>
             </form>
+          </div>
+        </div>
+      )}
+
+      {/* Manual Audiobook Picker Modal (Pick from Existing Songs) */}
+      {showAddAudiobookModal && onSetTracksAudiobook && (
+        <div
+          className="fixed inset-0 z-50 flex items-end justify-center bg-black/80 sm:items-center sm:p-4"
+          onClick={() => setShowAddAudiobookModal(false)}
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            role="dialog"
+            aria-modal="true"
+            aria-label="Add Audiobooks from Songs"
+            className="flex max-h-[88dvh] w-full max-w-lg flex-col rounded-t-3xl border border-zinc-800 bg-[#141418] text-zinc-100 sm:rounded-2xl"
+          >
+            <div className="flex items-center justify-between border-b border-zinc-800 px-5 py-3.5">
+              <div className="flex items-center gap-2">
+                <BookOpen className="h-4 w-4 text-orange-400" />
+                <div>
+                  <h3 className="font-display text-base font-semibold text-white">
+                    Add Audiobooks Manually
+                  </h3>
+                  <p className="text-[11px] text-zinc-400">
+                    Selected tracks will move to Audiobooks and hide from normal Songs
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowAddAudiobookModal(false)}
+                aria-label="Close"
+                className="flex min-h-[40px] min-w-[40px] items-center justify-center rounded-full text-zinc-400 hover:bg-zinc-800 hover:text-white"
+              >
+                <X className="h-5 w-5" />
+              </button>
+            </div>
+
+            <div className="border-b border-zinc-800/80 px-5 py-3">
+              <div className="flex items-center gap-2 rounded-xl border border-zinc-800 bg-zinc-950 px-3">
+                <Search className="h-4 w-4 text-zinc-500" />
+                <input
+                  type="text"
+                  value={audiobookPickSearch}
+                  onChange={(e) => setAudiobookPickSearch(e.target.value)}
+                  placeholder="Search songs to move to Audiobooks..."
+                  className="min-h-[40px] w-full bg-transparent text-sm text-zinc-100 placeholder:text-zinc-500 focus:outline-none"
+                />
+                {audiobookPickSearch && (
+                  <button
+                    type="button"
+                    onClick={() => setAudiobookPickSearch('')}
+                    aria-label="Clear search"
+                    className="text-zinc-400 hover:text-white"
+                  >
+                    <X className="h-4 w-4" />
+                  </button>
+                )}
+              </div>
+            </div>
+
+            <div className="steady-scroll flex-1 divide-y divide-zinc-900 overflow-y-auto px-2 py-1">
+              {(() => {
+                const q = audiobookPickSearch.trim().toLowerCase();
+                const candidates = q
+                  ? songEntries.filter((e) => {
+                      const m = getMeta(e);
+                      return (
+                        m.title.toLowerCase().includes(q) ||
+                        m.artist.toLowerCase().includes(q) ||
+                        e.name.toLowerCase().includes(q)
+                      );
+                    })
+                  : songEntries;
+
+                if (candidates.length === 0) {
+                  return (
+                    <p className="px-4 py-10 text-center text-xs text-zinc-500">
+                      No matching tracks available in Songs.
+                    </p>
+                  );
+                }
+
+                return candidates.map((entry) => {
+                  const m = getMeta(entry);
+                  const checked = Boolean(audiobookPickSelectedIds[entry.id]);
+                  return (
+                    <button
+                      key={`pick-book-${entry.id}`}
+                      type="button"
+                      onClick={() =>
+                        setAudiobookPickSelectedIds((prev) => ({
+                          ...prev,
+                          [entry.id]: !checked,
+                        }))
+                      }
+                      className="flex min-h-[58px] w-full items-center gap-3 rounded-xl px-3 py-2 text-left hover:bg-zinc-900/70"
+                    >
+                      <span
+                        className={`flex h-5 w-5 shrink-0 items-center justify-center rounded-md border ${
+                          checked
+                            ? 'border-orange-500 bg-orange-500 text-zinc-950'
+                            : 'border-zinc-700 bg-zinc-900'
+                        }`}
+                      >
+                        {checked && <Check className="h-3.5 w-3.5 stroke-[3]" />}
+                      </span>
+                      <div className="flex h-10 w-10 shrink-0 items-center justify-center overflow-hidden rounded-lg border border-zinc-800 bg-zinc-900">
+                        {!ignoreTrackArt && m.coverUrl ? (
+                          <img
+                            src={m.coverUrl}
+                            alt={m.title}
+                            referrerPolicy="no-referrer"
+                            className="h-full w-full object-cover"
+                          />
+                        ) : (
+                          <Music className="h-4 w-4 text-zinc-500" />
+                        )}
+                      </div>
+                      <div className="min-w-0 flex-1">
+                        <p className="truncate text-sm font-medium text-zinc-100">{m.title}</p>
+                        <p className="truncate font-mono text-[11px] text-zinc-500">
+                          {m.artist}
+                          {m.duration > 0 ? ` · ${formatDuration(m.duration)}` : ''}
+                        </p>
+                      </div>
+                    </button>
+                  );
+                });
+              })()}
+            </div>
+
+            {(() => {
+              const selectedIds = Object.keys(audiobookPickSelectedIds).filter(
+                (id) => audiobookPickSelectedIds[id]
+              );
+              return (
+                <div className="flex items-center justify-end gap-2 border-t border-zinc-800 px-5 py-3.5">
+                  <button
+                    type="button"
+                    onClick={() => setShowAddAudiobookModal(false)}
+                    className="min-h-[44px] rounded-xl px-4 text-sm text-zinc-400 hover:text-white"
+                  >
+                    Cancel
+                  </button>
+                  <button
+                    type="button"
+                    disabled={selectedIds.length === 0}
+                    onClick={() => {
+                      if (selectedIds.length === 0) return;
+                      void onSetTracksAudiobook(selectedIds, true);
+                      setShowAddAudiobookModal(false);
+                      setAudiobookPickSelectedIds({});
+                    }}
+                    className="flex min-h-[44px] items-center gap-2 rounded-xl px-5 text-sm font-semibold disabled:opacity-40"
+                    style={{
+                      backgroundImage: accentGradient,
+                      color: theme.accentContrastText,
+                    }}
+                  >
+                    <BookOpen className="h-4 w-4" />
+                    <span>
+                      Add {selectedIds.length > 0 ? `${selectedIds.length} ` : ''}to Audiobooks
+                    </span>
+                  </button>
+                </div>
+              );
+            })()}
+          </div>
+        </div>
+      )}
+
+      {/* Background Ambience Song Mixer & Picker Modal */}
+      {showAmbienceModal && ambientAudioConfig && onUpdateAmbientAudioConfig && (
+        <div
+          className="fixed inset-0 z-50 flex items-end justify-center bg-black/80 sm:items-center sm:p-4"
+          onClick={() => setShowAmbienceModal(false)}
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            role="dialog"
+            aria-modal="true"
+            aria-label="Background Ambience Song Mixer"
+            className="flex max-h-[90dvh] w-full max-w-lg flex-col rounded-t-3xl border border-zinc-800 bg-[#141418] text-zinc-100 sm:rounded-2xl"
+          >
+            <div className="flex items-center justify-between border-b border-zinc-800 px-5 py-3.5">
+              <div className="flex items-center gap-2.5">
+                <Music
+                  className={`h-4.5 w-4.5 text-sky-400 ${
+                    isAmbientPlaying ? 'animate-pulse' : ''
+                  }`}
+                />
+                <div>
+                  <h3 className="font-display text-base font-semibold text-white">
+                    Background Ambience Song
+                  </h3>
+                  <p className="text-[11px] text-zinc-400">
+                    {!ambientAudioConfig.enabled || !ambientAudioConfig.trackId
+                      ? 'Off — choose a song below to layer underneath audiobooks'
+                      : isAmbientPlaying
+                        ? 'Playing softly in the background'
+                        : ambientAudioConfig.playMode === 'with-audiobook'
+                          ? 'Ready — plays automatically whenever an audiobook plays'
+                          : 'Ready — plays automatically with main audio'}
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowAmbienceModal(false)}
+                aria-label="Close ambience mixer"
+                className="flex min-h-[40px] min-w-[40px] items-center justify-center rounded-full text-zinc-400 hover:bg-zinc-800 hover:text-white"
+              >
+                <X className="h-5 w-5" />
+              </button>
+            </div>
+
+            {/* Active Mix & Customization Controls */}
+            <div className="space-y-3 border-b border-zinc-800/80 bg-zinc-950/80 px-5 py-3.5">
+              <div className="flex items-center justify-between gap-3">
+                <div className="min-w-0 flex-1">
+                  <p className="truncate text-sm font-semibold text-white">
+                    {ambientAudioConfig.trackId && entryMap[ambientAudioConfig.trackId]
+                      ? getMeta(entryMap[ambientAudioConfig.trackId]).title
+                      : 'No ambience song selected'}
+                  </p>
+                  {ambientAudioConfig.trackId && entryMap[ambientAudioConfig.trackId] && (
+                    <p className="truncate text-[11px] text-zinc-400">
+                      {getMeta(entryMap[ambientAudioConfig.trackId]).artist}
+                    </p>
+                  )}
+                </div>
+
+                {ambientAudioConfig.trackId && (
+                  <button
+                    type="button"
+                    onClick={() =>
+                      onUpdateAmbientAudioConfig({
+                        ...ambientAudioConfig,
+                        enabled: !ambientAudioConfig.enabled,
+                      })
+                    }
+                    className={`min-h-[34px] shrink-0 rounded-full border px-3.5 text-xs font-semibold transition-colors ${
+                      ambientAudioConfig.enabled
+                        ? 'border-sky-400/60 bg-sky-500 text-zinc-950'
+                        : 'border-zinc-700 bg-zinc-900 text-zinc-200 hover:bg-zinc-800'
+                    }`}
+                  >
+                    {ambientAudioConfig.enabled ? 'On' : 'Off'}
+                  </button>
+                )}
+              </div>
+
+              <div>
+                <div className="mb-1 flex items-center justify-between text-[11px] text-zinc-400">
+                  <span>Ambience Volume</span>
+                  <span className="font-mono font-semibold text-sky-300">
+                    {Math.round(ambientAudioConfig.volume * 100)}%
+                  </span>
+                </div>
+                <input
+                  type="range"
+                  min={0}
+                  max={100}
+                  value={Math.round(ambientAudioConfig.volume * 100)}
+                  onChange={(e) =>
+                    onUpdateAmbientAudioConfig({
+                      ...ambientAudioConfig,
+                      volume: Number(e.target.value) / 100,
+                    })
+                  }
+                  className="w-full accent-sky-400"
+                />
+              </div>
+
+              <div className="grid grid-cols-3 gap-1.5">
+                {(
+                  [
+                    { id: 'with-audiobook', label: 'With Audiobook' },
+                    { id: 'while-playing', label: 'With Any Audio' },
+                    { id: 'always', label: 'Always On' },
+                  ] as { id: AmbientAudioPlayMode; label: string }[]
+                ).map((mode) => (
+                  <button
+                    key={mode.id}
+                    type="button"
+                    onClick={() =>
+                      onUpdateAmbientAudioConfig({
+                        ...ambientAudioConfig,
+                        enabled: ambientAudioConfig.trackId ? true : ambientAudioConfig.enabled,
+                        playMode: mode.id,
+                      })
+                    }
+                    className={`min-h-[34px] rounded-xl border px-2 text-[11px] font-medium transition-colors ${
+                      ambientAudioConfig.playMode === mode.id
+                        ? 'border-sky-500/60 bg-sky-500/20 text-sky-200'
+                        : 'border-zinc-800 bg-zinc-900 text-zinc-300 hover:bg-zinc-800'
+                    }`}
+                  >
+                    {mode.label}
+                  </button>
+                ))}
+              </div>
+
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <button
+                  type="button"
+                  onClick={() =>
+                    onUpdateAmbientAudioConfig({
+                      ...ambientAudioConfig,
+                      loop: !ambientAudioConfig.loop,
+                    })
+                  }
+                  className={`min-h-[32px] rounded-xl border px-3 text-[11px] font-medium ${
+                    ambientAudioConfig.loop
+                      ? 'border-sky-500/50 bg-sky-500/15 text-sky-200'
+                      : 'border-zinc-800 bg-zinc-900 text-zinc-400'
+                  }`}
+                >
+                  Loop: {ambientAudioConfig.loop ? 'On' : 'Off'}
+                </button>
+
+                <div className="flex items-center gap-1">
+                  <span className="mr-1 text-[11px] text-zinc-500">Speed</span>
+                  {[0.75, 0.85, 1, 1.15].map((spd) => (
+                    <button
+                      key={spd}
+                      type="button"
+                      onClick={() =>
+                        onUpdateAmbientAudioConfig({
+                          ...ambientAudioConfig,
+                          playbackRate: spd,
+                        })
+                      }
+                      className={`min-h-[32px] rounded-lg border px-2 font-mono text-[10px] font-medium ${
+                        Math.abs(ambientAudioConfig.playbackRate - spd) < 0.02
+                          ? 'border-sky-500/50 bg-sky-500/20 text-sky-200'
+                          : 'border-zinc-800 bg-zinc-900 text-zinc-400 hover:text-white'
+                      }`}
+                    >
+                      {spd}×
+                    </button>
+                  ))}
+                </div>
+              </div>
+            </div>
+
+            {/* Song Search & Selection List */}
+            <div className="border-b border-zinc-800/80 px-5 py-2.5">
+              <div className="flex items-center gap-2 rounded-xl border border-zinc-800 bg-zinc-950 px-3">
+                <Search className="h-4 w-4 text-zinc-500" />
+                <input
+                  type="text"
+                  value={ambienceSearch}
+                  onChange={(e) => setAmbienceSearch(e.target.value)}
+                  placeholder="Pick any song to play in background..."
+                  className="min-h-[38px] w-full bg-transparent text-sm text-zinc-100 placeholder:text-zinc-500 focus:outline-none"
+                />
+                {ambienceSearch && (
+                  <button
+                    type="button"
+                    onClick={() => setAmbienceSearch('')}
+                    aria-label="Clear search"
+                    className="text-zinc-400 hover:text-white"
+                  >
+                    <X className="h-4 w-4" />
+                  </button>
+                )}
+              </div>
+            </div>
+
+            <div className="steady-scroll flex-1 divide-y divide-zinc-900 overflow-y-auto px-2 py-1">
+              {(() => {
+                const q = ambienceSearch.trim().toLowerCase();
+                const list = q
+                  ? songEntries.filter((e) => {
+                      const m = getMeta(e);
+                      return (
+                        m.title.toLowerCase().includes(q) ||
+                        m.artist.toLowerCase().includes(q) ||
+                        e.name.toLowerCase().includes(q)
+                      );
+                    })
+                  : songEntries;
+
+                if (list.length === 0) {
+                  return (
+                    <p className="px-4 py-10 text-center text-xs text-zinc-500">
+                      No matching songs found in your library.
+                    </p>
+                  );
+                }
+
+                return list.map((entry) => {
+                  const m = getMeta(entry);
+                  const isSelected = ambientAudioConfig.trackId === entry.id;
+                  return (
+                    <button
+                      key={`amb-pick-${entry.id}`}
+                      type="button"
+                      onClick={() => {
+                        onUpdateAmbientAudioConfig({
+                          ...ambientAudioConfig,
+                          enabled: true,
+                          trackId: entry.id,
+                        });
+                      }}
+                      className={`flex min-h-[56px] w-full items-center gap-3 rounded-xl px-3 py-2 text-left transition-colors ${
+                        isSelected ? 'bg-sky-500/15' : 'hover:bg-zinc-900/70'
+                      }`}
+                    >
+                      <div className="flex h-10 w-10 shrink-0 items-center justify-center overflow-hidden rounded-lg border border-zinc-800 bg-zinc-900">
+                        {!ignoreTrackArt && m.coverUrl ? (
+                          <img
+                            src={m.coverUrl}
+                            alt={m.title}
+                            referrerPolicy="no-referrer"
+                            className="h-full w-full object-cover"
+                          />
+                        ) : (
+                          <Music className="h-4 w-4 text-zinc-500" />
+                        )}
+                      </div>
+                      <div className="min-w-0 flex-1">
+                        <p
+                          className={`truncate text-sm font-medium ${
+                            isSelected ? 'text-sky-300' : 'text-zinc-100'
+                          }`}
+                        >
+                          {m.title}
+                        </p>
+                        <p className="truncate font-mono text-[11px] text-zinc-500">
+                          {m.artist}
+                          {m.duration > 0 ? ` · ${formatDuration(m.duration)}` : ''}
+                        </p>
+                      </div>
+                      {isSelected && (
+                        <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-sky-500 text-zinc-950">
+                          <Check className="h-3.5 w-3.5 stroke-[3]" />
+                        </span>
+                      )}
+                    </button>
+                  );
+                });
+              })()}
+            </div>
+
+            <div className="flex items-center justify-between gap-2 border-t border-zinc-800 px-5 py-3">
+              {ambientAudioConfig.trackId ? (
+                <button
+                  type="button"
+                  onClick={() =>
+                    onUpdateAmbientAudioConfig({
+                      ...ambientAudioConfig,
+                      enabled: false,
+                      trackId: null,
+                    })
+                  }
+                  className="min-h-[40px] rounded-xl px-3 text-xs font-medium text-red-400 hover:bg-red-950/40"
+                >
+                  Clear Song
+                </button>
+              ) : (
+                <span />
+              )}
+              <button
+                type="button"
+                onClick={() => setShowAmbienceModal(false)}
+                className="min-h-[40px] rounded-xl bg-sky-500 px-5 text-xs font-semibold text-zinc-950 hover:bg-sky-400"
+              >
+                Done
+              </button>
+            </div>
           </div>
         </div>
       )}

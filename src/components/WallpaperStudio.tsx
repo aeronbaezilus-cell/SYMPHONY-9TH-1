@@ -1,6 +1,12 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { Check, Film, ImagePlus, Layers, Trash2, Upload } from 'lucide-react';
-import { DeviceFileEntry, WallpaperConfig, WallpaperItem, WallpaperScope } from '../types';
+import { Check, Disc3, Film, ImagePlus, Layers, Music, Trash2, Upload } from 'lucide-react';
+import {
+  DeviceFileEntry,
+  TrackMetadata,
+  WallpaperConfig,
+  WallpaperItem,
+  WallpaperScope,
+} from '../types';
 import { formatBytes, resolveEntryFile } from '../lib/fileSystem';
 import { SteadyScrubber } from './SteadyScrubber';
 
@@ -8,6 +14,9 @@ interface WallpaperStudioProps {
   wallpapers: WallpaperItem[];
   config: WallpaperConfig;
   deviceMediaFiles: DeviceFileEntry[];
+  audioEntries?: DeviceFileEntry[];
+  trackMetaMap?: Record<string, TrackMetadata>;
+  currentTrackId?: string | null;
   onAddWallpaperFile: (file: File) => Promise<void>;
   onUpdateConfig: (next: WallpaperConfig) => void;
   onDeleteWallpaper: (id: string) => Promise<void>;
@@ -17,6 +26,9 @@ export const WallpaperStudio: React.FC<WallpaperStudioProps> = ({
   wallpapers,
   config,
   deviceMediaFiles,
+  audioEntries = [],
+  trackMetaMap = {},
+  currentTrackId = null,
   onAddWallpaperFile,
   onUpdateConfig,
   onDeleteWallpaper,
@@ -27,6 +39,11 @@ export const WallpaperStudio: React.FC<WallpaperStudioProps> = ({
   const imageOrGifEntries = deviceMediaFiles.filter(
     (f) => f.category === 'image' || f.extension === 'mp4' || f.extension === 'webm'
   );
+  const songsWithArt = audioEntries.filter(
+    (e) => !trackMetaMap[e.id]?.isAudiobook && Boolean(trackMetaMap[e.id]?.coverUrl)
+  );
+  const currentSongMeta = currentTrackId ? trackMetaMap[currentTrackId] : undefined;
+  const activeSource = config.source || 'wallpaper';
 
   const handleFiles = async (files: FileList | File[]) => {
     for (const file of Array.from(files)) {
@@ -192,6 +209,124 @@ export const WallpaperStudio: React.FC<WallpaperStudioProps> = ({
           </div>
         </div>
 
+        {/* Song Background Mode (Customizable) */}
+        <div className="space-y-3 rounded-2xl border border-zinc-800/80 bg-black/50 p-5 backdrop-blur-md">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div>
+              <h2 className="font-display text-base font-semibold text-zinc-100">
+                Song in Background
+              </h2>
+              <p className="mt-0.5 text-xs text-zinc-400">
+                Put any song&apos;s cover art—or automatically follow the playing song—behind the player with custom dim, blur &amp; fit above.
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() =>
+                onUpdateConfig({
+                  ...config,
+                  source: activeSource === 'current-song' ? 'wallpaper' : 'current-song',
+                  scope:
+                    activeSource === 'current-song'
+                      ? config.scope
+                      : config.scope === 'off'
+                        ? 'global'
+                        : config.scope,
+                })
+              }
+              className={`flex min-h-[40px] items-center gap-2 rounded-xl border px-3.5 text-xs font-semibold transition-colors ${
+                activeSource === 'current-song' && config.scope !== 'off'
+                  ? 'border-violet-400 bg-violet-600 text-white'
+                  : 'border-zinc-700 bg-zinc-900 text-zinc-200 hover:bg-zinc-800'
+              }`}
+            >
+              <Disc3 className="h-4 w-4" />
+              <span>
+                {activeSource === 'current-song' && config.scope !== 'off'
+                  ? 'Following Playing Song'
+                  : 'Follow Playing Song'}
+              </span>
+            </button>
+          </div>
+
+          {activeSource === 'current-song' && currentSongMeta && (
+            <div className="flex items-center gap-3 rounded-xl border border-violet-500/35 bg-violet-500/10 px-3 py-2">
+              <div className="h-10 w-10 shrink-0 overflow-hidden rounded-lg bg-zinc-900 flex items-center justify-center">
+                {currentSongMeta.coverUrl ? (
+                  <img
+                    src={currentSongMeta.coverUrl}
+                    alt={currentSongMeta.title}
+                    referrerPolicy="no-referrer"
+                    className="h-full w-full object-cover"
+                  />
+                ) : (
+                  <Music className="h-4 w-4 text-zinc-400" />
+                )}
+              </div>
+              <div className="min-w-0 flex-1">
+                <p className="truncate text-xs font-semibold text-white">{currentSongMeta.title}</p>
+                <p className="truncate text-[11px] text-zinc-300">
+                  {currentSongMeta.coverUrl
+                    ? 'Active as live background'
+                    : 'No cover art on current song — using fallback'}
+                </p>
+              </div>
+            </div>
+          )}
+
+          {songsWithArt.length > 0 && (
+            <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-3 lg:grid-cols-5">
+              {songsWithArt.slice(0, 20).map((entry) => {
+                const meta = trackMetaMap[entry.id];
+                const isPinned =
+                  activeSource === 'pinned-song' &&
+                  config.songTrackId === entry.id &&
+                  config.scope !== 'off';
+                return (
+                  <button
+                    key={entry.id}
+                    type="button"
+                    onClick={() =>
+                      onUpdateConfig({
+                        ...config,
+                        source: 'pinned-song',
+                        songTrackId: entry.id,
+                        scope: config.scope === 'off' ? 'global' : config.scope,
+                      })
+                    }
+                    className={`group relative aspect-square overflow-hidden rounded-xl border text-left transition-colors ${
+                      isPinned
+                        ? 'border-violet-400 ring-1 ring-violet-400/50'
+                        : 'border-zinc-800 bg-zinc-900 hover:border-violet-500/60'
+                    }`}
+                  >
+                    {meta?.coverUrl && (
+                      <img
+                        src={meta.coverUrl}
+                        alt={meta.title}
+                        referrerPolicy="no-referrer"
+                        className="h-full w-full object-cover"
+                      />
+                    )}
+                    <div className="absolute inset-x-0 bottom-0 bg-gradient-to-t from-black/95 via-black/60 to-transparent p-2 pt-6">
+                      <p className="truncate text-[11px] font-medium text-white">
+                        {meta?.title || entry.name}
+                      </p>
+                      <p className="truncate text-[10px] text-zinc-300">{meta?.artist || ''}</p>
+                    </div>
+                    {isPinned && (
+                      <span className="absolute left-1.5 top-1.5 flex items-center gap-1 rounded-md bg-violet-600 px-1.5 py-0.5 text-[10px] font-semibold text-white shadow">
+                        <Check className="h-3 w-3" />
+                        <span>Active</span>
+                      </span>
+                    )}
+                  </button>
+                );
+              })}
+            </div>
+          )}
+        </div>
+
         {/* Saved Wallpapers Grid */}
         <div className="space-y-3">
           <h2 className="font-display text-base font-semibold text-zinc-100">
@@ -210,10 +345,11 @@ export const WallpaperStudio: React.FC<WallpaperStudioProps> = ({
                 <WallpaperCard
                   key={wp.id}
                   item={wp}
-                  isActive={config.activeWallpaperId === wp.id}
+                  isActive={activeSource === 'wallpaper' && config.activeWallpaperId === wp.id}
                   onActivate={() =>
                     onUpdateConfig({
                       ...config,
+                      source: 'wallpaper',
                       activeWallpaperId: wp.id,
                       scope: config.scope === 'off' ? 'global' : config.scope,
                     })

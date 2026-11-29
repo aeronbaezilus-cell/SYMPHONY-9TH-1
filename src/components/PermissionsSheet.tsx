@@ -35,7 +35,11 @@ interface PermissionsSheetProps {
   onToggleDisplayOverOtherApps: () => Promise<void>;
   onConnectLiveFolder: (onFallbackFolderTrigger?: () => void) => Promise<void>;
   onPickFallbackDirectory: (files: FileList) => Promise<void>;
-  onPickMultipleFiles: (files: FileList) => Promise<void>;
+  onPickMultipleFiles: (
+    files: FileList,
+    targetFolder?: string,
+    options?: { allowVideos?: boolean }
+  ) => Promise<void>;
   onManualSync: () => Promise<void>;
   onRescanOriginalMetadata: () => void;
   syncing: boolean;
@@ -43,6 +47,8 @@ interface PermissionsSheetProps {
   isSecurityUnlocked: boolean;
   onOpenGestureSecurity: () => void;
   onExportStandaloneHtml: () => void;
+  onExportBackup: () => Promise<void>;
+  onImportBackup: (file: File) => Promise<void>;
   onClearAllUploadedData: () => Promise<void>;
 }
 
@@ -67,10 +73,13 @@ export const PermissionsSheet: React.FC<PermissionsSheetProps> = ({
   isSecurityUnlocked,
   onOpenGestureSecurity,
   onExportStandaloneHtml,
+  onExportBackup,
+  onImportBackup,
   onClearAllUploadedData,
 }) => {
   const dirInputRef = useRef<HTMLInputElement>(null);
   const filesInputRef = useRef<HTMLInputElement>(null);
+  const backupInputRef = useRef<HTMLInputElement>(null);
 
   if (!open) return null;
 
@@ -258,11 +267,11 @@ export const PermissionsSheet: React.FC<PermissionsSheetProps> = ({
               ref={filesInputRef}
               type="file"
               multiple
-              accept="audio/*,application/pdf,image/*,video/*,*/*"
+              accept="audio/*,application/pdf,image/*,.mp3,.m4a,.m4b,.aac,.flac,.wav,.ogg,.oga,.opus,.pdf"
               className="hidden"
               onChange={(e) => {
                 if (e.target.files && e.target.files.length > 0) {
-                  void onPickMultipleFiles(e.target.files);
+                  void onPickMultipleFiles(e.target.files, undefined, { allowVideos: false });
                   e.target.value = '';
                 }
               }}
@@ -467,6 +476,48 @@ export const PermissionsSheet: React.FC<PermissionsSheetProps> = ({
               </div>
               <Download className="h-4 w-4 shrink-0 text-cyan-300" />
             </button>
+          </div>
+
+          {/* Backup, Restore & In-Place Upgrades */}
+          <div className="space-y-2.5 border-t border-zinc-800/80 pt-4">
+            <p className="text-xs font-medium text-amber-300/90">Backup &amp; App Upgrades</p>
+            <p className="text-xs leading-relaxed text-zinc-400">
+              Future APKs built from this project use the same upgrade key and update in place without uninstalling.
+            </p>
+
+            <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+              <button
+                type="button"
+                onClick={() => void onExportBackup()}
+                className="flex min-h-[48px] items-center justify-center gap-2 rounded-xl border border-emerald-500/35 bg-emerald-500/10 px-3.5 py-2.5 text-sm font-medium text-emerald-200 hover:bg-emerald-500/20 transition-colors"
+              >
+                <Download className="h-4 w-4 shrink-0" />
+                <span>Export Library Backup</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => backupInputRef.current?.click()}
+                className="flex min-h-[48px] items-center justify-center gap-2 rounded-xl border border-amber-500/35 bg-amber-500/10 px-3.5 py-2.5 text-sm font-medium text-amber-200 hover:bg-amber-500/20 transition-colors"
+              >
+                <Upload className="h-4 w-4 shrink-0" />
+                <span>Restore Library Backup</span>
+              </button>
+            </div>
+
+            <input
+              ref={backupInputRef}
+              type="file"
+              accept="application/json,.json"
+              className="hidden"
+              onChange={(e) => {
+                const file = e.target.files?.[0];
+                if (file) {
+                  void onImportBackup(file);
+                  e.target.value = '';
+                }
+              }}
+            />
           </div>
         </div>
       </div>

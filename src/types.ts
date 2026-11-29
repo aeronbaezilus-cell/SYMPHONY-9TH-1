@@ -49,9 +49,11 @@ export interface TrackMetadata {
   bookmarks?: AudiobookBookmark[];
   videoWidth?: number;
   videoHeight?: number;
+  importedAt?: number;
+  isAudiobook?: boolean;
 }
 
-export type SmartPlaylistGroupBy = 'artist' | 'album' | 'genre';
+export type SmartPlaylistGroupBy = 'artist' | 'album' | 'genre' | 'recent-added';
 
 export interface SmartPlaylistRule {
   groupBy: SmartPlaylistGroupBy;
@@ -82,12 +84,16 @@ export interface WallpaperItem {
 
 export type WallpaperScope = 'off' | 'global' | 'audio' | 'pdf';
 
+export type WallpaperSource = 'wallpaper' | 'current-song' | 'pinned-song';
+
 export interface WallpaperConfig {
   activeWallpaperId: string | null;
   scope: WallpaperScope;
   dimOpacity: number; // 0 to 90
   blurPx: number; // 0 to 24
   fit: 'cover' | 'contain';
+  source?: WallpaperSource;
+  songTrackId?: string | null;
 }
 
 export type PdfThemeId =
@@ -253,3 +259,14 @@ export type AudioLibraryFilter =
   | 'recent-played'
   | 'most-played'
   | 'not-played';
+
+export type AmbientAudioPlayMode = 'with-audiobook' | 'while-playing' | 'always';
+
+export interface AmbientAudioConfig {
+  enabled: boolean;
+  trackId: string | null;
+  volume: number; // 0 to 1
+  loop: boolean;
+  playbackRate: number; // 0.5 to 1.5
+  playMode: AmbientAudioPlayMode;
+}

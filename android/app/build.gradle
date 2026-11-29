@@ -7,8 +7,10 @@ android {
         applicationId "com.symphonyno9.player"
         minSdkVersion rootProject.ext.minSdkVersion
         targetSdkVersion rootProject.ext.targetSdkVersion
-        versionCode (project.findProperty('SYMPHONY_VERSION_CODE') ?: '2').toInteger()
-        versionName (project.findProperty('SYMPHONY_VERSION_NAME') ?: '1.1.0').toString()
+        def rawVersionCode = project.findProperty('SYMPHONY_VERSION_CODE')?.toString()?.trim()
+        def rawVersionName = project.findProperty('SYMPHONY_VERSION_NAME')?.toString()?.trim()
+        versionCode = rawVersionCode ? rawVersionCode.toInteger() : 7
+        versionName = rawVersionName ?: '1.1.7'
         testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
         aaptOptions {
              // Files and dirs to omit from the packaged assets dir, modified to accommodate modern web apps.

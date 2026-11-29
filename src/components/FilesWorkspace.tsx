@@ -65,7 +65,11 @@ interface FilesWorkspaceProps {
   onOpenPermissions: () => void;
   onManualSync: () => Promise<void>;
   onCreateFolder: (parentPath: string, name: string) => Promise<void>;
-  onUploadToFolder: (folderPath: string, files: FileList) => Promise<void>;
+  onUploadToFolder: (
+    folderPath: string,
+    files: FileList,
+    options?: { allowVideos?: boolean }
+  ) => Promise<void>;
   onRenameFile: (entry: DeviceFileEntry, newName: string) => Promise<void>;
   onDeleteFile: (entry: DeviceFileEntry) => Promise<void>;
   onDeleteFiles?: (entries: DeviceFileEntry[]) => Promise<void>;
@@ -678,7 +682,7 @@ export const FilesWorkspace: React.FC<FilesWorkspaceProps> = ({
             className="hidden"
             onChange={(e) => {
               if (e.target.files && e.target.files.length > 0) {
-                void onUploadToFolder(currentPath, e.target.files);
+                void onUploadToFolder(currentPath, e.target.files, { allowVideos: true });
               }
               e.target.value = '';
             }}
@@ -691,7 +695,7 @@ export const FilesWorkspace: React.FC<FilesWorkspaceProps> = ({
             className="hidden"
             onChange={(e) => {
               if (e.target.files && e.target.files.length > 0) {
-                void onUploadToFolder(currentPath, e.target.files);
+                void onUploadToFolder(currentPath, e.target.files, { allowVideos: false });
               }
               e.target.value = '';
             }}

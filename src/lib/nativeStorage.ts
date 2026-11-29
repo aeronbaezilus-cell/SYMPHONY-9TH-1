@@ -58,6 +58,11 @@ interface InternalStoragePluginInterface {
     parentRelativePath: string;
     folderName: string;
   }) => Promise<{ created: boolean }>;
+  saveTextFileToDownloads?: (options: {
+    fileName: string;
+    content: string;
+    mimeType?: string;
+  }) => Promise<{ saved: boolean; location?: string }>;
 }
 
 function getNativeStoragePlugin(): InternalStoragePluginInterface | null {
@@ -228,5 +233,23 @@ export async function createNativeFolder(
     return Boolean(res?.created);
   } catch {
     return false;
+  }
+}
+
+export async function saveNativeDownloadFile(
+  fileName: string,
+  content: string,
+  mimeType = 'application/json'
+): Promise<{ saved: boolean; location?: string }> {
+  const plugin = getNativeStoragePlugin();
+  if (!plugin?.saveTextFileToDownloads) return { saved: false };
+  try {
+    const res = await plugin.saveTextFileToDownloads({ fileName, content, mimeType });
+    return {
+      saved: Boolean(res?.saved),
+      location: res?.location,
+    };
+  } catch {
+    return { saved: false };
   }
 }
