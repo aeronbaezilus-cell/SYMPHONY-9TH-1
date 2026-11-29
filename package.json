@@ -14,7 +14,8 @@
     "preview": "vite preview",
     "clean": "rm -rf dist dist-html server.js release-win",
     "lint": "tsc --noEmit",
-    "apk:sync": "npm run build && npx cap sync android",
+    "apk:bump": "node scripts/bump-android-version.mjs",
+    "apk:sync": "node scripts/bump-android-version.mjs && npm run build && npx cap sync android",
     "electron:start": "npx --yes electron electron/main.cjs",
     "build:win": "npm run build && npx --yes electron-builder --win --x64 --publish never"
   },
