@@ -1,6 +1,8 @@
 package com.symphonyno9.player;
 
 import android.Manifest;
+import android.content.ContentResolver;
+import android.content.ContentValues;
 import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.graphics.Bitmap;
@@ -9,6 +11,7 @@ import android.media.MediaMetadataRetriever;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Environment;
+import android.provider.MediaStore;
 import android.provider.Settings;
 import android.util.Base64;
 import android.webkit.MimeTypeMap;
@@ -22,6 +25,9 @@ import com.getcapacitor.PluginMethod;
 import com.getcapacitor.annotation.CapacitorPlugin;
 import java.io.ByteArrayOutputStream;
 import java.io.File;
+import java.io.FileOutputStream;
+import java.io.OutputStream;
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashSet;
@@ -467,6 +473,65 @@ public class InternalStoragePlugin extends Plugin {
         }
         JSObject ret = new JSObject();
         ret.put("created", ok);
+        call.resolve(ret);
+    }
+
+    @PluginMethod
+    public void saveTextFileToDownloads(PluginCall call) {
+        String rawName = call.getString("fileName", "symphony-no-9-backup.json");
+        String content = call.getString("content", "");
+        String mimeType = call.getString("mimeType", "application/json");
+        String safeName = (rawName == null || rawName.trim().isEmpty())
+            ? "symphony-no-9-backup.json"
+            : rawName.replaceAll("[\\\\/:*?\"<>|]", "_").trim();
+        byte[] bytes = (content == null ? "" : content).getBytes(StandardCharsets.UTF_8);
+
+        boolean saved = false;
+        String location = "";
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            try {
+                ContentResolver resolver = getContext().getContentResolver();
+                ContentValues values = new ContentValues();
+                values.put(MediaStore.Downloads.DISPLAY_NAME, safeName);
+                values.put(MediaStore.Downloads.MIME_TYPE, mimeType);
+                values.put(MediaStore.Downloads.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS);
+                Uri uri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values);
+                if (uri != null) {
+                    try (OutputStream out = resolver.openOutputStream(uri)) {
+                        if (out != null) {
+                            out.write(bytes);
+                            out.flush();
+                            saved = true;
+                            location = "Downloads/" + safeName;
+                        }
+                    }
+                }
+            } catch (Exception ignored) {
+                saved = false;
+            }
+        }
+
+        if (!saved) {
+            try {
+                File dir = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS);
+                if (dir != null && (dir.exists() || dir.mkdirs())) {
+                    File outFile = new File(dir, safeName);
+                    try (FileOutputStream fos = new FileOutputStream(outFile)) {
+                        fos.write(bytes);
+                        fos.flush();
+                    }
+                    saved = true;
+                    location = outFile.getAbsolutePath();
+                }
+            } catch (Exception ignored) {
+                saved = false;
+            }
+        }
+
+        JSObject ret = new JSObject();
+        ret.put("saved", saved);
+        ret.put("location", location);
         call.resolve(ret);
     }
 }

@@ -7,8 +7,8 @@ android {
         applicationId "com.symphonyno9.player"
         minSdkVersion rootProject.ext.minSdkVersion
         targetSdkVersion rootProject.ext.targetSdkVersion
-        versionCode 1
-        versionName "1.0"
+        versionCode (project.findProperty('SYMPHONY_VERSION_CODE') ?: '2').toInteger()
+        versionName (project.findProperty('SYMPHONY_VERSION_NAME') ?: '1.1.0').toString()
         testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
         aaptOptions {
              // Files and dirs to omit from the packaged assets dir, modified to accommodate modern web apps.
@@ -16,8 +16,21 @@ android {
             ignoreAssetsPattern = '!.svn:!.git:!.ds_store:!*.scc:.*:!CVS:!thumbs.db:!picasa.ini:!*~'
         }
     }
+    signingConfigs {
+        upgradeSafe {
+            storeFile file('symphony-upgrade.p12')
+            storeType 'PKCS12'
+            storePassword 'symphony_no9_upgrade'
+            keyAlias 'symphonyno9'
+            keyPassword 'symphony_no9_upgrade'
+        }
+    }
     buildTypes {
+        debug {
+            signingConfig signingConfigs.upgradeSafe
+        }
         release {
+            signingConfig signingConfigs.upgradeSafe
             minifyEnabled false
             proguardFiles getDefaultProguardFile('proguard-android.txt'), 'proguard-rules.pro'
         }
