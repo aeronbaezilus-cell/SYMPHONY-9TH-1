@@ -53,8 +53,22 @@ export default defineConfig(() => {
         workbox: {
           maximumFileSizeToCacheInBytes: 6 * 1024 * 1024,
           globPatterns: ['**/*.{js,css,html,ico,png,svg,woff,woff2,mjs}'],
-          globIgnores: ['**/symphony-no-9.html'],
+          globIgnores: ['**/symphony-no-9.html', '**/ffmpeg/**'],
           runtimeCaching: [
+            {
+              urlPattern: /\/ffmpeg\/.*/i,
+              handler: 'CacheFirst',
+              options: {
+                cacheName: 'ffmpeg-wasm-cache',
+                expiration: {
+                  maxEntries: 12,
+                  maxAgeSeconds: 60 * 60 * 24 * 365,
+                },
+                cacheableResponse: {
+                  statuses: [0, 200],
+                },
+              },
+            },
             {
               urlPattern: /^https:\/\/fonts\.googleapis\.com\/.*/i,
               handler: 'CacheFirst',
