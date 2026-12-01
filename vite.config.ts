@@ -1,14 +1,81 @@
 import tailwindcss from '@tailwindcss/vite';
 import react from '@vitejs/plugin-react';
+import fs from 'fs';
 import path from 'path';
-import {defineConfig} from 'vite';
+import {defineConfig, type Plugin, type ResolvedConfig} from 'vite';
 import {VitePWA} from 'vite-plugin-pwa';
+
+function ffmpegAssetsPlugin(): Plugin {
+  const assetSources: Record<string, string> = {
+    'ffmpeg-core.js': path.resolve(__dirname, 'node_modules/@ffmpeg/core/dist/esm/ffmpeg-core.js'),
+    'ffmpeg-core.wasm': path.resolve(__dirname, 'node_modules/@ffmpeg/core/dist/esm/ffmpeg-core.wasm'),
+    'worker.js': path.resolve(__dirname, 'node_modules/@ffmpeg/ffmpeg/dist/esm/worker.js'),
+    'const.js': path.resolve(__dirname, 'node_modules/@ffmpeg/ffmpeg/dist/esm/const.js'),
+    'errors.js': path.resolve(__dirname, 'node_modules/@ffmpeg/ffmpeg/dist/esm/errors.js'),
+    'utils.js': path.resolve(__dirname, 'node_modules/@ffmpeg/ffmpeg/dist/esm/utils.js'),
+  };
+
+  let resolvedConfig: ResolvedConfig | null = null;
+
+  const createMiddleware = () => {
+    return (
+      req: {url?: string},
+      res: {
+        setHeader: (k: string, v: string) => void;
+        end: (data?: Buffer) => void;
+      },
+      next: () => void,
+    ) => {
+      const cleanUrl = (req.url || '').split('?')[0];
+      if (!cleanUrl.startsWith('/ffmpeg/')) {
+        next();
+        return;
+      }
+      const fileName = path.posix.basename(cleanUrl);
+      const srcPath = assetSources[fileName];
+      if (!srcPath || !fs.existsSync(srcPath)) {
+        next();
+        return;
+      }
+      res.setHeader(
+        'Content-Type',
+        fileName.endsWith('.wasm') ? 'application/wasm' : 'application/javascript; charset=utf-8',
+      );
+      res.setHeader('Access-Control-Allow-Origin', '*');
+      fs.createReadStream(srcPath).pipe(res as unknown as NodeJS.WritableStream);
+    };
+  };
+
+  return {
+    name: 'symphony-ffmpeg-assets',
+    configResolved(config) {
+      resolvedConfig = config;
+    },
+    configureServer(server) {
+      server.middlewares.use(createMiddleware());
+    },
+    configurePreviewServer(server) {
+      server.middlewares.use(createMiddleware());
+    },
+    closeBundle() {
+      if (!resolvedConfig || resolvedConfig.command !== 'build') return;
+      const outDir = path.resolve(resolvedConfig.root, resolvedConfig.build.outDir, 'ffmpeg');
+      fs.mkdirSync(outDir, {recursive: true});
+      for (const [fileName, srcPath] of Object.entries(assetSources)) {
+        if (fs.existsSync(srcPath)) {
+          fs.copyFileSync(srcPath, path.join(outDir, fileName));
+        }
+      }
+    },
+  };
+}
 
 export default defineConfig(() => {
   return {
     plugins: [
       react(),
       tailwindcss(),
+      ffmpegAssetsPlugin(),
       VitePWA({
         registerType: 'autoUpdate',
         includeAssets: [
