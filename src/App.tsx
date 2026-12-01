@@ -79,6 +79,7 @@ import {
   saveWallpaper,
   saveWallpaperConfig,
   trackMetadataFromRecord,
+  updateFallbackFileData,
 } from './lib/storage';
 import {
   DEFAULT_GESTURE_LOCK_SETTINGS,
@@ -102,6 +103,7 @@ import {
   resolveEntryFile,
   scanDirectoryHandle,
   verifyDirectoryPermission,
+  writeBytesToFileHandle,
   writeUploadedFilesToDirectory,
 } from './lib/fileSystem';
 import {
@@ -118,9 +120,20 @@ import {
   requestVideoHardwareAcceleration,
   saveNativeDownloadFile,
   scanNativeInternalStorage,
+  writeNativeAudioFilePreservingDate,
 } from './lib/nativeStorage';
 import { extractVideoThumbnailAndMeta } from './lib/videoThumbnail';
-import { parseAudioFileTags } from './lib/id3';
+import {
+  getCachedUniversalAudio,
+  prepareUniversalAudioPlayback,
+  probeUniversalAudioMetaAndTags,
+  shouldPreferUniversalAudioDecode,
+} from './lib/universalAudioEngine';
+import {
+  buildUpdatedAudioFileBuffer,
+  parseAudioFileTags,
+  prepareCoverBytesForEmbedding,
+} from './lib/id3';
 import { compareFolderPaths, compareNatural } from './lib/sorting';
 import { DEFAULT_PDF_THEME, PDF_THEME_PRESETS, generatePdfThumbnail } from './lib/pdfEngine';
 import { WallpaperPalette, extractWallpaperPalette } from './lib/artworkPalette';
@@ -131,7 +144,7 @@ import { PdfWorkspace } from './components/PdfWorkspace';
 import { PdfReaderModal } from './components/PdfReaderModal';
 import { FilesWorkspace } from './components/FilesWorkspace';
 import { WallpaperStudio } from './components/WallpaperStudio';
-import { ArtworkEditorModal } from './components/ArtworkEditorModal';
+import { ArtworkEditorModal, ArtworkSaveResult } from './components/ArtworkEditorModal';
 import { GestureLockModal, GestureLockModalMode } from './components/GestureLockModal';
 import { GestureSecurityModal } from './components/GestureSecurityModal';
 import { PWAInstallButton } from './components/PWAInstallButton';
@@ -176,6 +189,9 @@ export default function App() {
   // Audio player state
   const audioRef = useRef<HTMLAudioElement | null>(null);
   const currentObjectUrlRef = useRef<string | null>(null);
+  const playSeqRef = useRef(0);
+  const universalAudioAbortRef = useRef<AbortController | null>(null);
+  const universalAudioAttemptedRef = useRef<Set<string>>(new Set());
   const [queueIds, setQueueIds] = useState<string[]>(() => {
     try {
       const raw = localStorage.getItem('symphony_queue_ids_v1');
@@ -201,6 +217,8 @@ export default function App() {
   const [shuffle, setShuffle] = useState(false);
   const [repeatMode, setRepeatMode] = useState<'off' | 'all' | 'one'>('off');
   const [volume, setVolume] = useState(0.95);
+  const volumeRef = useRef(0.95);
+  volumeRef.current = volume;
   const [audiobookSpeed, setAudiobookSpeed] = useState<number>(() => {
     try {
       const saved = parseFloat(localStorage.getItem('symphony_audiobook_speed_v1') || '1');
@@ -209,6 +227,8 @@ export default function App() {
       return 1;
     }
   });
+  const audiobookSpeedRef = useRef(1);
+  audiobookSpeedRef.current = audiobookSpeed;
 
   // Concurrent Background Ambience Song Engine (mixes underneath audiobooks or any audio)
   const ambientAudioRef = useRef<HTMLAudioElement | null>(null);
@@ -806,17 +826,23 @@ export default function App() {
     };
   }, [effectiveBackgroundWallpaper, wallpaperConfig.scope]);
 
-  // Manage cover Blob -> Object URL lifecycle
+  // Manage cover Blob -> Object URL lifecycle (invalidate cleanly when coverBlob changes)
   const coverUrlsRef = useRef<Record<string, string>>({});
+  const coverBlobRefMap = useRef<Record<string, Blob>>({});
   useEffect(() => {
     const next: Record<string, string> = {};
+    const nextBlobs: Record<string, Blob> = {};
     for (const [id, rec] of Object.entries(trackRecords)) {
       if (rec.coverBlob) {
-        if (coverUrlsRef.current[id]) {
+        if (coverUrlsRef.current[id] && coverBlobRefMap.current[id] === rec.coverBlob) {
           next[id] = coverUrlsRef.current[id];
         } else {
+          if (coverUrlsRef.current[id]) {
+            URL.revokeObjectURL(coverUrlsRef.current[id]);
+          }
           next[id] = URL.createObjectURL(rec.coverBlob);
         }
+        nextBlobs[id] = rec.coverBlob;
       }
     }
     // Revoke removed URLs
@@ -824,6 +850,7 @@ export default function App() {
       if (!next[id]) URL.revokeObjectURL(url);
     }
     coverUrlsRef.current = next;
+    coverBlobRefMap.current = nextBlobs;
     setCoverUrls(next);
   }, [trackRecords]);
 
@@ -884,6 +911,34 @@ export default function App() {
       if (knownDur > 0) setDuration(knownDur);
       if (savedPos > 0) setCurrentTime(savedPos);
     };
+
+    if (shouldPreferUniversalAudioDecode(match)) {
+      const cached = getCachedUniversalAudio(match);
+      if (cached) {
+        const url = URL.createObjectURL(cached.blob);
+        if (currentObjectUrlRef.current) URL.revokeObjectURL(currentObjectUrlRef.current);
+        currentObjectUrlRef.current = url;
+        applyRestoredSrc(url);
+        return;
+      }
+      if (!audioRef.current) audioRef.current = new Audio();
+      const audio = audioRef.current;
+      audio.pause();
+      audio.removeAttribute('src');
+      const rec = trackRecordsRef.current[match.id];
+      const knownDur = rec?.duration || 0;
+      const isBook = Boolean(rec?.isAudiobook);
+      const savedPos =
+        isBook && !rec?.completed && (rec?.resumePositionSec || 0) > 2
+          ? rec!.resumePositionSec!
+          : 0;
+      pendingSeekRef.current = savedPos > 0 ? savedPos : null;
+      setCurrentTrackId(match.id);
+      setIsPlaying(false);
+      if (knownDur > 0) setDuration(knownDur);
+      if (savedPos > 0) setCurrentTime(savedPos);
+      return;
+    }
 
     if (match.nativeUrl) {
       applyRestoredSrc(match.nativeUrl);
@@ -1247,6 +1302,7 @@ export default function App() {
             let parsedAlbum: string | undefined;
             let parsedGenre: string | undefined;
             let parsedYear: number | undefined;
+            let parsedLyrics: string | undefined;
             let parsedCoverBlob: Blob | undefined;
             let probedDur = existing?.duration || 0;
 
@@ -1266,6 +1322,18 @@ export default function App() {
                   parsedCoverBlob = await dataUrlToBlob(nativeMeta.artworkDataUrl);
                 }
               }
+              if (shouldPreferUniversalAudioDecode(entry) && (probedDur <= 0 || !parsedTitle)) {
+                const uniMeta = await probeUniversalAudioMetaAndTags(entry);
+                if (cancelled) return;
+                if (uniMeta) {
+                  if (uniMeta.duration > 0 && probedDur <= 0) probedDur = uniMeta.duration;
+                  if (!parsedTitle && uniMeta.title) parsedTitle = uniMeta.title;
+                  if (!parsedArtist && uniMeta.artist) parsedArtist = uniMeta.artist;
+                  if (!parsedAlbum && uniMeta.album) parsedAlbum = uniMeta.album;
+                  if (!parsedGenre && uniMeta.genre) parsedGenre = uniMeta.genre;
+                  if (parsedYear === undefined && uniMeta.year !== undefined) parsedYear = uniMeta.year;
+                }
+              }
             } else {
               const file = await resolveEntryFile(entry);
               if (!file || cancelled) return;
@@ -1280,8 +1348,22 @@ export default function App() {
               parsedAlbum = parsed.album;
               parsedGenre = parsed.genre;
               parsedYear = parsed.year;
+              parsedLyrics = parsed.lyrics;
               parsedCoverBlob = parsed.coverBlob;
               if (dur > 0) probedDur = dur;
+
+              if (shouldPreferUniversalAudioDecode(entry) && (probedDur <= 0 || !parsedTitle)) {
+                const uniMeta = await probeUniversalAudioMetaAndTags(entry, file);
+                if (cancelled) return;
+                if (uniMeta) {
+                  if (uniMeta.duration > 0 && probedDur <= 0) probedDur = uniMeta.duration;
+                  if (!parsedTitle && uniMeta.title) parsedTitle = uniMeta.title;
+                  if (!parsedArtist && uniMeta.artist) parsedArtist = uniMeta.artist;
+                  if (!parsedAlbum && uniMeta.album) parsedAlbum = uniMeta.album;
+                  if (!parsedGenre && uniMeta.genre) parsedGenre = uniMeta.genre;
+                  if (parsedYear === undefined && uniMeta.year !== undefined) parsedYear = uniMeta.year;
+                }
+              }
             }
 
             if (cancelled) return;
@@ -1338,6 +1420,7 @@ export default function App() {
                 '',
               genre: existing?.genre ? existing.genre : parsedGenre || '',
               year: existing?.year ?? parsedYear,
+              lyrics: existing?.lyrics || parsedLyrics,
               duration: finalDuration,
               coverBlob,
               hasCustomCover: existing?.hasCustomCover || false,
@@ -2466,7 +2549,96 @@ export default function App() {
     []
   );
 
-  // Audio playback controls — instant streaming playback & instant notification
+  const fallbackUniversalDecodeTrack = useCallback(
+    async (trackId: string) => {
+      if (universalAudioAttemptedRef.current.has(trackId)) return;
+      universalAudioAttemptedRef.current.add(trackId);
+      const target = audioEntriesRef.current.find((e) => e.id === trackId);
+      if (!target) return;
+
+      const mySeq = ++playSeqRef.current;
+      universalAudioAbortRef.current?.abort();
+      const ac = new AbortController();
+      universalAudioAbortRef.current = ac;
+
+      const toastTimer = window.setTimeout(() => {
+        if (playSeqRef.current === mySeq && !ac.signal.aborted) {
+          showToast('Decoding audio format...');
+        }
+      }, 350);
+
+      try {
+        const decoded = await prepareUniversalAudioPlayback(target, { signal: ac.signal });
+        window.clearTimeout(toastTimer);
+        if (ac.signal.aborted || playSeqRef.current !== mySeq) return;
+
+        if (!audioRef.current) audioRef.current = new Audio();
+        const audio = audioRef.current;
+        const blobUrl = URL.createObjectURL(decoded.blob);
+        if (currentObjectUrlRef.current) {
+          URL.revokeObjectURL(currentObjectUrlRef.current);
+        }
+        currentObjectUrlRef.current = blobUrl;
+
+        const prev = trackRecordsRef.current[trackId];
+        const isBook = Boolean(prev?.isAudiobook);
+        audio.src = blobUrl;
+        audio.volume = volumeRef.current;
+        audio.playbackRate = isBook ? audiobookSpeedRef.current : 1;
+        setCurrentTrackId(trackId);
+        if (decoded.durationSec > 0) {
+          setDuration(decoded.durationSec);
+        }
+
+        await audio.play();
+        if (playSeqRef.current !== mySeq) return;
+        setIsPlaying(true);
+
+        if (
+          decoded.durationSec > 0 ||
+          decoded.title ||
+          decoded.artist ||
+          decoded.album ||
+          decoded.genre ||
+          decoded.year !== undefined
+        ) {
+          const updated: StoredTrackRecord = {
+            ...prev,
+            id: trackId,
+            title: prev?.title || decoded.title || target.name.replace(/\.[^.]+$/, ''),
+            artist:
+              prev?.artist && prev.artist !== '<unknown>'
+                ? prev.artist
+                : decoded.artist || '<unknown>',
+            album: prev?.album || decoded.album || target.folderPath.split('/').pop() || '',
+            genre: prev?.genre || decoded.genre || '',
+            year: prev?.year ?? decoded.year,
+            duration:
+              prev?.duration && prev.duration > 0 ? prev.duration : decoded.durationSec || 0,
+            playCount: prev?.playCount || 1,
+            lastPlayedAt: prev?.lastPlayedAt || Date.now(),
+            addedAt: prev?.addedAt || target.lastModified || Date.now(),
+            isFavorite: prev?.isFavorite || false,
+          };
+          trackRecordsRef.current = { ...trackRecordsRef.current, [trackId]: updated };
+          setTrackRecords((r) => ({ ...r, [trackId]: updated }));
+          void saveTrackRecord(updated);
+        }
+      } catch (err) {
+        window.clearTimeout(toastTimer);
+        if (ac.signal.aborted || (err instanceof DOMException && err.name === 'AbortError')) {
+          return;
+        }
+        if (playSeqRef.current === mySeq) {
+          setIsPlaying(false);
+          showToast(err instanceof Error ? err.message : 'Unable to play this audio format.');
+        }
+      }
+    },
+    [showToast]
+  );
+
+  // Audio playback controls — instant streaming playback & universal offline codec fallback
   const playTrackById = useCallback(
     async (
       trackId: string,
@@ -2475,6 +2647,10 @@ export default function App() {
     ) => {
       const target = audioEntries.find((e) => e.id === trackId);
       if (!target) return;
+
+      const mySeq = ++playSeqRef.current;
+      universalAudioAbortRef.current?.abort();
+      universalAudioAbortRef.current = null;
 
       // Save outgoing audiobook progress before switching tracks
       if (currentTrackIdRef.current && audioRef.current) {
@@ -2491,9 +2667,39 @@ export default function App() {
         setQueueIds((prev) => [...prev, trackId]);
       }
 
+      const needsUniversalFirst = shouldPreferUniversalAudioDecode(target);
       let srcUrl: string | null = null;
       let resolvedFileDirect: File | null = null;
-      if (target.nativeUrl) {
+      let universalDecoded: Awaited<ReturnType<typeof prepareUniversalAudioPlayback>> | null = null;
+
+      if (needsUniversalFirst) {
+        universalAudioAttemptedRef.current.add(trackId);
+        const ac = new AbortController();
+        universalAudioAbortRef.current = ac;
+        const toastTimer = window.setTimeout(() => {
+          if (playSeqRef.current === mySeq && !ac.signal.aborted) {
+            showToast('Decoding audio format...');
+          }
+        }, 350);
+        try {
+          universalDecoded = await prepareUniversalAudioPlayback(target, { signal: ac.signal });
+        } catch (err) {
+          window.clearTimeout(toastTimer);
+          if (
+            ac.signal.aborted ||
+            (err instanceof DOMException && err.name === 'AbortError') ||
+            playSeqRef.current !== mySeq
+          ) {
+            return;
+          }
+          showToast(err instanceof Error ? err.message : 'Unable to decode audio file.');
+          setIsPlaying(false);
+          return;
+        }
+        window.clearTimeout(toastTimer);
+        if (ac.signal.aborted || playSeqRef.current !== mySeq) return;
+        srcUrl = URL.createObjectURL(universalDecoded.blob);
+      } else if (target.nativeUrl) {
         // Stream directly from Android storage URL in 0ms without downloading multi-MB blobs
         srcUrl = target.nativeUrl;
       } else if (target.file) {
@@ -2501,6 +2707,7 @@ export default function App() {
         srcUrl = URL.createObjectURL(target.file);
       } else {
         resolvedFileDirect = await resolveEntryFile(target);
+        if (playSeqRef.current !== mySeq) return;
         if (!resolvedFileDirect) {
           showToast('Unable to read audio file.');
           return;
@@ -2521,7 +2728,10 @@ export default function App() {
       }
 
       const prev = trackRecordsRef.current[trackId];
-      const knownDur = prev?.duration || 0;
+      const knownDur =
+        prev?.duration && prev.duration > 0
+          ? prev.duration
+          : universalDecoded?.durationSec || 0;
       const isBook = Boolean(prev?.isAudiobook);
       let resumeTarget: number | null = null;
       if (options?.restart) {
@@ -2546,9 +2756,11 @@ export default function App() {
       setCurrentTime(resumeTarget ?? 0);
 
       // Immediately post notification right at click time (zero wait for async tag parsing)
-      const immediateTitle = prev?.title || target.name.replace(/\.[^.]+$/, '');
-      const immediateArtist = prev?.artist || '<unknown>';
-      const immediateAlbum = prev?.album || target.folderPath.split('/').pop() || '';
+      const immediateTitle =
+        prev?.title || universalDecoded?.title || target.name.replace(/\.[^.]+$/, '');
+      const immediateArtist = prev?.artist || universalDecoded?.artist || '<unknown>';
+      const immediateAlbum =
+        prev?.album || universalDecoded?.album || target.folderPath.split('/').pop() || '';
       const cachedArt = getCachedLockScreenArtworkDataUrl(prev?.coverBlob);
       void configureNativeMediaController({
         preferHardwareDecoder: true,
@@ -2574,23 +2786,34 @@ export default function App() {
 
       try {
         await audio.play();
+        if (playSeqRef.current !== mySeq) return;
         if (pendingSeekRef.current !== null && audio.readyState >= 1) {
           audio.currentTime = pendingSeekRef.current;
           setCurrentTime(pendingSeekRef.current);
           pendingSeekRef.current = null;
         }
         setIsPlaying(true);
-      } catch {
+      } catch (playErr) {
+        if (playSeqRef.current !== mySeq) return;
+        const isAbort = playErr instanceof DOMException && playErr.name === 'AbortError';
+        if (!isAbort && !needsUniversalFirst && !universalAudioAttemptedRef.current.has(trackId)) {
+          void fallbackUniversalDecodeTrack(trackId);
+          return;
+        }
         setIsPlaying(false);
       }
 
       // Extract real album art & duration asynchronously without delaying audio or notification
       let resolvedCover = prev?.coverBlob;
-      let resolvedTitle = prev?.title;
-      let resolvedArtist = prev?.artist;
-      let resolvedAlbum = prev?.album;
-      let resolvedGenre = prev?.genre;
-      let resolvedYear = prev?.year;
+      let resolvedTitle = prev?.title || universalDecoded?.title;
+      let resolvedArtist =
+        prev?.artist && prev.artist !== '<unknown>'
+          ? prev.artist
+          : universalDecoded?.artist || prev?.artist;
+      let resolvedAlbum = prev?.album || universalDecoded?.album;
+      let resolvedGenre = prev?.genre || universalDecoded?.genre;
+      let resolvedYear = prev?.year ?? universalDecoded?.year;
+      let resolvedLyrics = prev?.lyrics;
       let resolvedDur =
         knownDur > 0
           ? knownDur
@@ -2599,7 +2822,7 @@ export default function App() {
             : 0;
 
       const needsFreshMeta = (prev?.metaParserVersion ?? 0) < CURRENT_META_PARSER_VERSION;
-      if (!resolvedCover || !resolvedDur || resolvedDur <= 0 || needsFreshMeta) {
+      if (!resolvedCover || !resolvedDur || resolvedDur <= 0 || needsFreshMeta || !resolvedLyrics) {
         if (target.nativePath && isNativeAndroidStorageAvailable()) {
           const nativeMeta = await getNativeAudioMetadata(target.nativePath);
           if (nativeMeta) {
@@ -2619,11 +2842,20 @@ export default function App() {
               resolvedCover = await dataUrlToBlob(nativeMeta.artworkDataUrl);
             }
           }
-        } else {
+          if (!resolvedLyrics && needsFreshMeta) {
+            const nativeFile = resolvedFileDirect || (await resolveEntryFile(target));
+            if (nativeFile) {
+              const pNativeTags = await parseAudioFileTags(nativeFile).catch(() => null);
+              if (pNativeTags?.lyrics) resolvedLyrics = pNativeTags.lyrics;
+            }
+          }
+        } else if (!needsUniversalFirst) {
           const fileForTags = resolvedFileDirect || (await resolveEntryFile(target));
           if (fileForTags) {
             const [parsed, probed] = await Promise.all([
-              !resolvedCover || needsFreshMeta ? parseAudioFileTags(fileForTags) : Promise.resolve({}),
+              !resolvedCover || needsFreshMeta || !resolvedLyrics
+                ? parseAudioFileTags(fileForTags)
+                : Promise.resolve({}),
               !resolvedDur || resolvedDur <= 0
                 ? probeAudioDuration(fileForTags)
                 : Promise.resolve(resolvedDur),
@@ -2634,6 +2866,7 @@ export default function App() {
               album?: string;
               genre?: string;
               year?: number;
+              lyrics?: string;
               coverBlob?: Blob;
             };
             if ((!resolvedCover || needsFreshMeta) && !prev?.hasCustomCover && pTags.coverBlob) {
@@ -2647,6 +2880,7 @@ export default function App() {
             if (!resolvedAlbum && pTags.album) resolvedAlbum = pTags.album;
             if (!resolvedGenre && pTags.genre) resolvedGenre = pTags.genre;
             if (resolvedYear === undefined && pTags.year !== undefined) resolvedYear = pTags.year;
+            if (!resolvedLyrics && pTags.lyrics) resolvedLyrics = pTags.lyrics;
           }
         }
 
@@ -2672,6 +2906,7 @@ export default function App() {
         album: resolvedAlbum || target.folderPath.split('/').pop() || '',
         genre: resolvedGenre || '',
         year: resolvedYear,
+        lyrics: resolvedLyrics,
         duration: resolvedDur,
         coverBlob: resolvedCover,
         hasCustomCover: prev?.hasCustomCover,
@@ -2688,8 +2923,18 @@ export default function App() {
       await saveTrackRecord(updated);
       setTrackRecords((r) => ({ ...r, [trackId]: updated }));
     },
-    [audioEntries, queueIds, volume, audiobookSpeed, showToast, persistAudiobookProgress]
+    [
+      audioEntries,
+      queueIds,
+      volume,
+      audiobookSpeed,
+      showToast,
+      persistAudiobookProgress,
+      fallbackUniversalDecodeTrack,
+    ]
   );
+  const playTrackByIdRef = useRef(playTrackById);
+  playTrackByIdRef.current = playTrackById;
 
   // Sync HTMLAudioElement playbackRate whenever audiobook speed or current track changes
   useEffect(() => {
@@ -2843,6 +3088,15 @@ export default function App() {
       }
       handleNextTrack();
     };
+    const onError = () => {
+      const activeId = currentTrackIdRef.current;
+      if (!activeId || !audio.getAttribute('src')) return;
+      if (!universalAudioAttemptedRef.current.has(activeId)) {
+        void fallbackUniversalDecodeTrack(activeId);
+      } else {
+        setIsPlaying(false);
+      }
+    };
 
     audio.addEventListener('timeupdate', onTime);
     audio.addEventListener('loadedmetadata', onDur);
@@ -2850,6 +3104,7 @@ export default function App() {
     audio.addEventListener('play', onPlay);
     audio.addEventListener('pause', onPause);
     audio.addEventListener('ended', onEnded);
+    audio.addEventListener('error', onError);
 
     return () => {
       audio.removeEventListener('timeupdate', onTime);
@@ -2858,8 +3113,9 @@ export default function App() {
       audio.removeEventListener('play', onPlay);
       audio.removeEventListener('pause', onPause);
       audio.removeEventListener('ended', onEnded);
+      audio.removeEventListener('error', onError);
     };
-  }, [handleNextTrack, persistAudiobookProgress, audiobookSpeed]);
+  }, [handleNextTrack, persistAudiobookProgress, audiobookSpeed, fallbackUniversalDecodeTrack]);
 
   const handleToggleFavorite = useCallback(async (trackId: string) => {
     const entry = audioEntriesRef.current.find((e) => e.id === trackId);
@@ -2934,7 +3190,14 @@ export default function App() {
         }
       };
 
-      safeSetHandler('play', () => void audioRef.current?.play());
+      safeSetHandler('play', () => {
+        const audio = audioRef.current;
+        if (currentTrackIdRef.current && (!audio || !audio.getAttribute('src'))) {
+          void playTrackByIdRef.current(currentTrackIdRef.current);
+          return;
+        }
+        void audio?.play();
+      });
       safeSetHandler('pause', () => audioRef.current?.pause());
       safeSetHandler('previoustrack', handlePrevTrack);
       safeSetHandler('nexttrack', handleNextTrack);
@@ -2955,7 +3218,14 @@ export default function App() {
     }
 
     const unsubscribeNative = subscribeNativeMediaActions({
-      onPlay: () => void audioRef.current?.play(),
+      onPlay: () => {
+        const audio = audioRef.current;
+        if (currentTrackIdRef.current && (!audio || !audio.getAttribute('src'))) {
+          void playTrackByIdRef.current(currentTrackIdRef.current);
+          return;
+        }
+        void audio?.play();
+      },
       onPause: () => audioRef.current?.pause(),
       onPrev: handlePrevTrack,
       onNext: handleNextTrack,
@@ -3071,6 +3341,10 @@ export default function App() {
       }
       return;
     }
+    if (!audio.getAttribute('src')) {
+      void playTrackById(currentTrackId);
+      return;
+    }
     if (audio.paused) void audio.play();
     else audio.pause();
   };
@@ -3102,42 +3376,218 @@ export default function App() {
   const handleSaveTrackMetadata = async (
     entryId: string,
     updates: {
-      title: string;
-      artist: string;
-      album: string;
+      title?: string;
+      artist?: string;
+      album?: string;
       genre?: string;
       year?: number;
+      lyrics?: string;
       coverBlob?: Blob | null;
+      exportCopy?: boolean;
     }
-  ) => {
-    const entry = audioEntries.find((e) => e.id === entryId);
+  ): Promise<ArtworkSaveResult> => {
+    const entry =
+      entriesRef.current.find((e) => e.id === entryId) ||
+      audioEntries.find((e) => e.id === entryId);
     const prev = trackRecordsRef.current[entryId];
+
+    // Lock the song's original date before modifying any file metadata/artwork
+    const preservedDate =
+      (entry && preservedOriginalDatesRef.current[entry.name]) ||
+      (prev?.originalFileDate && prev.originalFileDate > 0 ? prev.originalFileDate : 0) ||
+      (prev?.addedAt && prev.addedAt > 0 ? prev.addedAt : 0) ||
+      (entry?.lastModified && entry.lastModified > 0 ? entry.lastModified : 0) ||
+      Date.now();
+    if (entry?.name && preservedDate > 0) {
+      preservedOriginalDatesRef.current[entry.name] = preservedDate;
+    }
+
+    const nextTitle =
+      updates.title !== undefined
+        ? updates.title
+        : prev?.title || entry?.name.replace(/\.[^.]+$/, '') || '';
+    const nextArtist = updates.artist !== undefined ? updates.artist : prev?.artist || '<unknown>';
+    const nextAlbum =
+      updates.album !== undefined
+        ? updates.album
+        : prev?.album || entry?.folderPath.split('/').pop() || '';
+    const nextGenre = updates.genre !== undefined ? updates.genre : prev?.genre || '';
+    const nextYear = 'year' in updates ? updates.year : prev?.year;
+    const nextLyrics =
+      updates.lyrics !== undefined ? updates.lyrics.trim() || undefined : prev?.lyrics;
     const nextCover =
       updates.coverBlob === null
         ? undefined
         : updates.coverBlob !== undefined
           ? updates.coverBlob
           : prev?.coverBlob;
+    const nextHasCustomCover =
+      updates.coverBlob === null
+        ? false
+        : updates.coverBlob !== undefined
+          ? true
+          : Boolean(prev?.hasCustomCover && nextCover);
 
     const updated: StoredTrackRecord = {
       ...prev,
       id: entryId,
-      title: updates.title,
-      artist: updates.artist,
-      album: updates.album,
-      genre: updates.genre !== undefined ? updates.genre : prev?.genre || '',
-      year: 'year' in updates ? updates.year : prev?.year,
+      title: nextTitle,
+      artist: nextArtist,
+      album: nextAlbum,
+      genre: nextGenre,
+      year: nextYear,
+      lyrics: nextLyrics,
       duration: prev?.duration || 0,
       coverBlob: nextCover,
-      hasCustomCover: updates.coverBlob === null ? false : Boolean(nextCover),
+      hasCustomCover: nextHasCustomCover,
+      metaParserVersion: CURRENT_META_PARSER_VERSION,
       playCount: prev?.playCount || 0,
       lastPlayedAt: prev?.lastPlayedAt || 0,
-      addedAt: prev?.addedAt || entry?.lastModified || Date.now(),
+      addedAt: preservedDate,
+      originalFileDate: preservedDate,
+      importedAt: prev?.importedAt ?? preservedDate,
       isFavorite: prev?.isFavorite || false,
     };
+
+    trackRecordsRef.current = { ...trackRecordsRef.current, [entryId]: updated };
     await saveTrackRecord(updated);
     setTrackRecords((r) => ({ ...r, [entryId]: updated }));
-    showToast('Updated audio artwork & tags');
+
+    let wroteToStorage = false;
+    let exportedCopy = false;
+    let storageLocation: string | undefined;
+
+    if (entry) {
+      const sourceFile = await resolveEntryFile(entry);
+      if (sourceFile) {
+        let coverBytes: Uint8Array | undefined;
+        let coverMime: string | undefined;
+        if (updates.coverBlob instanceof Blob) {
+          const prepared = await prepareCoverBytesForEmbedding(updates.coverBlob, 2048);
+          coverBytes = prepared.bytes;
+          coverMime = prepared.mime;
+        }
+
+        const built = await buildUpdatedAudioFileBuffer(sourceFile, entry.extension, {
+          title: nextTitle || undefined,
+          artist: nextArtist && nextArtist !== '<unknown>' ? nextArtist : undefined,
+          album: nextAlbum || undefined,
+          genre: nextGenre || undefined,
+          year: nextYear,
+          lyrics: updates.lyrics !== undefined ? updates.lyrics.trim() : nextLyrics,
+          coverBytes,
+          coverMime,
+          removeCover: updates.coverBlob === null,
+        });
+
+        if (built) {
+          if (entry.nativePath && isNativeAndroidStorageAvailable()) {
+            const nativeRes = await writeNativeAudioFilePreservingDate(
+              entry.nativePath,
+              built.bytes,
+              preservedDate
+            );
+            if (nativeRes.written) {
+              wroteToStorage = true;
+              storageLocation = entry.relativePath || 'Internal Storage';
+              const nextSize = nativeRes.size ?? built.bytes.byteLength;
+              setEntries((curr) => {
+                const patched = curr.map((item) =>
+                  item.id === entryId
+                    ? { ...item, size: nextSize, lastModified: preservedDate }
+                    : item
+                );
+                void saveCachedLibrarySnapshot(
+                  patched.filter((e) => e.id.startsWith('native:')),
+                  folders,
+                  'native',
+                  'Internal Storage'
+                );
+                return patched;
+              });
+            }
+          } else if (entry.handle) {
+            const ok = await writeBytesToFileHandle(entry.handle, built.bytes);
+            if (ok) {
+              wroteToStorage = true;
+              storageLocation = entry.relativePath || entry.name;
+              const copy = new Uint8Array(built.bytes.byteLength);
+              copy.set(built.bytes);
+              const patchedFile = new File([copy.buffer], entry.name, {
+                type: built.mime || entry.mimeType,
+                lastModified: preservedDate,
+              });
+              setEntries((curr) => {
+                const patched = curr.map((item) =>
+                  item.id === entryId
+                    ? {
+                        ...item,
+                        size: built.bytes.byteLength,
+                        lastModified: preservedDate,
+                        file: patchedFile,
+                      }
+                    : item
+                );
+                void saveCachedLibrarySnapshot(
+                  patched.filter((e) => e.id.startsWith('fs:')),
+                  folders,
+                  'fs',
+                  rootHandle?.name
+                );
+                return patched;
+              });
+            }
+          } else if (entry.id.startsWith('local:')) {
+            const copy = new Uint8Array(built.bytes.byteLength);
+            copy.set(built.bytes);
+            const updatedBlob = new Blob([copy.buffer], {
+              type: built.mime || entry.mimeType || 'audio/mpeg',
+            });
+            const ok = await updateFallbackFileData(entryId, updatedBlob, preservedDate);
+            if (ok) {
+              wroteToStorage = true;
+              storageLocation = 'Local App Storage';
+              const patchedFile = new File([updatedBlob], entry.name, {
+                type: updatedBlob.type,
+                lastModified: preservedDate,
+              });
+              setEntries((curr) =>
+                curr.map((item) =>
+                  item.id === entryId
+                    ? {
+                        ...item,
+                        size: updatedBlob.size,
+                        lastModified: preservedDate,
+                        file: patchedFile,
+                      }
+                    : item
+                )
+              );
+            }
+          }
+
+          if (updates.exportCopy) {
+            const copy = new Uint8Array(built.bytes.byteLength);
+            copy.set(built.bytes);
+            const outBlob = new Blob([copy.buffer], { type: built.mime });
+            const dlUrl = URL.createObjectURL(outBlob);
+            const a = document.createElement('a');
+            a.href = dlUrl;
+            a.download = entry.name;
+            a.click();
+            setTimeout(() => URL.revokeObjectURL(dlUrl), 1500);
+            exportedCopy = true;
+          }
+        }
+      }
+    }
+
+    showToast(
+      wroteToStorage
+        ? 'Saved changes to internal storage (song date preserved)'
+        : 'Updated artwork, tags & lyrics (song date preserved)'
+    );
+    return { wroteToStorage, exportedCopy, storageLocation };
   };
 
   // Wallpaper handlers
@@ -3377,7 +3827,17 @@ export default function App() {
       syncPlayState();
     };
 
-    if (match.nativeUrl) {
+    if (shouldPreferUniversalAudioDecode(match)) {
+      void prepareUniversalAudioPlayback(match)
+        .then((decoded) => {
+          if (cancelled) return;
+          const url = URL.createObjectURL(decoded.blob);
+          applySrcAndSync(url, true);
+        })
+        .catch(() => {
+          if (!cancelled) setIsAmbientPlaying(false);
+        });
+    } else if (match.nativeUrl) {
       applySrcAndSync(match.nativeUrl, false);
     } else if (match.file) {
       const url = URL.createObjectURL(match.file);
@@ -4046,6 +4506,7 @@ export default function App() {
               }
               onClearQueue={() => setQueueIds([])}
               onOpenArtworkEditor={(entry) => setArtworkEntry(entry)}
+              onSaveTrackLyrics={(id, lyrics) => handleSaveTrackMetadata(id, { lyrics })}
               onCreatePlaylist={(name) => {
                 const pl: UserPlaylist = {
                   id: `pl:${Date.now()}`,

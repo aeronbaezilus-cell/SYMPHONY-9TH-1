@@ -19,7 +19,7 @@ import {
   Zap,
 } from 'lucide-react';
 import { GestureLockSettings, PermissionState } from '../types';
-import { supportsDirectoryPicker } from '../lib/fileSystem';
+import { AUDIO_FILE_ACCEPT, supportsDirectoryPicker } from '../lib/fileSystem';
 import { isDesktopElectronRuntime } from '../lib/hybridTts';
 
 interface PermissionsSheetProps {
@@ -267,7 +267,7 @@ export const PermissionsSheet: React.FC<PermissionsSheetProps> = ({
               ref={filesInputRef}
               type="file"
               multiple
-              accept="audio/*,application/pdf,image/*,.mp3,.m4a,.m4b,.aac,.flac,.wav,.ogg,.oga,.opus,.pdf"
+              accept={`${AUDIO_FILE_ACCEPT},application/pdf,image/*,.pdf`}
               className="hidden"
               onChange={(e) => {
                 if (e.target.files && e.target.files.length > 0) {

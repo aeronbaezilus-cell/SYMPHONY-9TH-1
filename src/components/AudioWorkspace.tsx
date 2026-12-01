@@ -73,9 +73,11 @@ import {
   WallpaperConfig,
 } from '../types';
 import {
+  AUDIO_FILE_ACCEPT,
   formatBytes,
   formatDuration,
   resolveEntryFile,
+  VIDEO_FILE_ACCEPT,
 } from '../lib/fileSystem';
 import {
   ArtworkPalette,
@@ -100,6 +102,8 @@ import { PdfLinksPanel } from './PdfLinksPanel';
 import { PWAInstallButton } from './PWAInstallButton';
 import { VideoPlayerModal } from './VideoPlayerModal';
 import { useSmartPick } from '../hooks/useSmartPick';
+import { findActiveLyricIndex, parseLyricsText } from '../lib/lyrics';
+import { parseAudioFileTags } from '../lib/id3';
 
 const PAGER_TABS: AudioSubTab[] = [
   'videos',
@@ -347,14 +351,17 @@ const SongRow = React.memo<SongRowProps>(
             </>
           ) : (
             <>
-              <p className="font-mono text-xs text-zinc-200/90">
-                {meta.duration > 0 ? formatDuration(meta.duration) : entry.extension.toUpperCase()}
-              </p>
               {(meta.addedAt > 0 || entry.lastModified > 0) && (
-                <p className="font-mono text-[10px] text-zinc-400">
+                <p
+                  className="font-mono text-[11px] font-medium tabular-nums"
+                  style={{ color: accentLight }}
+                >
                   {formatShortAddedDate(meta.addedAt || entry.lastModified)}
                 </p>
               )}
+              <p className="font-mono text-[11px] text-zinc-300/85 tabular-nums">
+                {meta.duration > 0 ? formatDuration(meta.duration) : entry.extension.toUpperCase()}
+              </p>
             </>
           )}
         </div>
@@ -444,6 +451,7 @@ interface AudioWorkspaceProps {
   onMoveQueueItem: (fromIndex: number, toIndex: number) => void;
   onClearQueue: () => void;
   onOpenArtworkEditor: (entry: DeviceFileEntry) => void;
+  onSaveTrackLyrics?: (entryId: string, lyrics: string) => Promise<{ wroteToStorage?: boolean } | void>;
   onCreatePlaylist: (name: string) => void;
   onCreatePlaylistWithTracks?: (name: string, trackIds: string[]) => void;
   onAddTrackToPlaylist: (playlistId: string, trackId: string) => void;
@@ -525,6 +533,7 @@ export const AudioWorkspace: React.FC<AudioWorkspaceProps> = ({
   onMoveQueueItem,
   onClearQueue,
   onOpenArtworkEditor,
+  onSaveTrackLyrics,
   onCreatePlaylist,
   onCreatePlaylistWithTracks,
   onAddTrackToPlaylist,
@@ -584,8 +593,6 @@ export const AudioWorkspace: React.FC<AudioWorkspaceProps> = ({
       return true;
     }
   });
-  const [songsQuickFilter, setSongsQuickFilter] = useState<'all' | 'favorites'>('all');
-  const [showHeaderMoreMenu, setShowHeaderMoreMenu] = useState(false);
   const [showArtControls, setShowArtControls] = useState(true);
   const artControlsTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [palette, setPalette] = useState<ArtworkPalette>(DEFAULT_ARTWORK_PALETTE);
@@ -607,6 +614,13 @@ export const AudioWorkspace: React.FC<AudioWorkspaceProps> = ({
   const [audiobookPickSelectedIds, setAudiobookPickSelectedIds] = useState<Record<string, boolean>>({});
   const [showAmbienceModal, setShowAmbienceModal] = useState(false);
   const [ambienceSearch, setAmbienceSearch] = useState('');
+  const [lyricsModalEntry, setLyricsModalEntry] = useState<DeviceFileEntry | null>(null);
+  const [lyricsEditing, setLyricsEditing] = useState(false);
+  const [lyricsDraft, setLyricsDraft] = useState('');
+  const [lyricsSaving, setLyricsSaving] = useState(false);
+  const [lyricsStatusMsg, setLyricsStatusMsg] = useState<string | null>(null);
+  const lyricsFileInputRef = useRef<HTMLInputElement | null>(null);
+  const activeLyricLineRef = useRef<HTMLButtonElement | null>(null);
   const [playingVideoEntry, setPlayingVideoEntry] = useState<DeviceFileEntry | null>(null);
   const audiobookUploadInputRef = useRef<HTMLInputElement | null>(null);
   const manualAudiobookUploadInputRef = useRef<HTMLInputElement | null>(null);
@@ -691,12 +705,34 @@ export const AudioWorkspace: React.FC<AudioWorkspaceProps> = ({
 
   const hasOpenSheetOverlayModal = Boolean(
     actionTrack ||
+      lyricsModalEntry ||
       showPlayerSettings ||
       showNowPlayingQueue ||
       showSleepTimerModal ||
       showLinksSheet ||
       showAmbienceModal ||
       playlistPickerTrackIds
+  );
+
+  const openLyricsForEntry = useCallback(
+    (entry: DeviceFileEntry, startInEdit = false) => {
+      const meta = trackMetaMap[entry.id];
+      const existingLyrics = (meta?.lyrics || '').trim();
+      setLyricsModalEntry(entry);
+      setLyricsDraft(existingLyrics);
+      setLyricsEditing(startInEdit);
+      setLyricsStatusMsg(null);
+      if (!existingLyrics) {
+        void resolveEntryFile(entry).then(async (file) => {
+          if (!file) return;
+          const parsed = await parseAudioFileTags(file).catch(() => null);
+          if (parsed?.lyrics) {
+            setLyricsDraft((prev) => (prev ? prev : parsed.lyrics || ''));
+          }
+        });
+      }
+    },
+    [trackMetaMap]
   );
 
   const clearArtControlsTimer = useCallback(() => {
@@ -1038,8 +1074,6 @@ export const AudioWorkspace: React.FC<AudioWorkspaceProps> = ({
       list = list.filter(
         (e) => (getMeta(e).album || e.folderPath.split('/').pop() || 'Single') === selectedAlbum
       );
-    } else if (subTab === 'songs' && songsQuickFilter === 'favorites') {
-      list = list.filter((e) => getMeta(e).isFavorite);
     }
 
     if (searchQuery.trim()) {
@@ -1090,7 +1124,6 @@ export const AudioWorkspace: React.FC<AudioWorkspaceProps> = ({
     selectedAlbum,
     searchQuery,
     sortState,
-    songsQuickFilter,
     playlists,
     songEntryMap,
     trackMetaMap,
@@ -1102,6 +1135,38 @@ export const AudioWorkspace: React.FC<AudioWorkspaceProps> = ({
   const currentMeta = currentEntry ? getMeta(currentEntry) : null;
   const currentEffectiveDuration = duration > 0 ? duration : currentMeta?.duration || 0;
   const isCurrentAudiobook = Boolean(currentEntry && getMeta(currentEntry).isAudiobook);
+
+  const lyricsModalMeta = useMemo(
+    () => (lyricsModalEntry ? trackMetaMap[lyricsModalEntry.id] || null : null),
+    [lyricsModalEntry, trackMetaMap]
+  );
+
+  const activeModalLyricsSource = lyricsEditing
+    ? lyricsDraft
+    : lyricsDraft || lyricsModalMeta?.lyrics || '';
+
+  const parsedModalLyrics = useMemo(
+    () => parseLyricsText(activeModalLyricsSource),
+    [activeModalLyricsSource]
+  );
+
+  const activeModalLyricIndex = useMemo(() => {
+    if (
+      !lyricsModalEntry ||
+      lyricsEditing ||
+      lyricsModalEntry.id !== currentTrackId ||
+      !parsedModalLyrics.hasTimestamps
+    ) {
+      return -1;
+    }
+    return findActiveLyricIndex(parsedModalLyrics.lines, currentTime);
+  }, [lyricsModalEntry, lyricsEditing, currentTrackId, parsedModalLyrics, currentTime]);
+
+  useEffect(() => {
+    if (activeModalLyricIndex >= 0 && activeLyricLineRef.current) {
+      activeLyricLineRef.current.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    }
+  }, [activeModalLyricIndex]);
 
   const cycleAudiobookSpeed = () => {
     const idx = AUDIOBOOK_SPEEDS.findIndex((s) => Math.abs(s - audiobookSpeed) < 0.01);
@@ -1930,7 +1995,7 @@ export const AudioWorkspace: React.FC<AudioWorkspaceProps> = ({
         wallpaperActive ? 'bg-transparent [text-shadow:0_1px_4px_rgba(0,0,0,0.9)]' : 'bg-[#0b0b0e]'
       }`}
     >
-      {/* Compact App Header + Video-Style Single-Row Icon Navigation + Inline Quick Tools */}
+      {/* Clean Minimal App Header + Gliding Pill Sub-Tab Strip */}
       <div
         className={`relative z-30 shrink-0 transition-colors duration-500 ${
           wallpaperActive ? '' : 'border-b border-zinc-800/70 bg-[#121216]'
@@ -1938,427 +2003,132 @@ export const AudioWorkspace: React.FC<AudioWorkspaceProps> = ({
         style={
           wallpaperActive
             ? {
-                background: `linear-gradient(180deg, ${theme.headerBg} 0%, rgba(0, 0, 0, 0.22) 100%)`,
-                borderBottom: `1px solid ${theme.subtleBorder}`,
+                background: `linear-gradient(180deg, ${theme.headerBg} 0%, rgba(0, 0, 0, 0.14) 100%)`,
               }
             : undefined
         }
       >
-        {/* Top Brand Row: App Icon + Title + Settings */}
         <div className="flex items-center justify-between px-4 pt-3 pb-2">
-          <div className="flex min-w-0 items-center gap-2.5">
-            <img
-              src="/favicon.png"
-              alt="Symphony No. 9"
-              className="h-8 w-8 shrink-0 rounded-lg border border-white/15 object-cover shadow-sm"
-            />
-            <h1 className="truncate font-display text-lg font-bold tracking-tight text-white">
-              Symphony No. 9
-            </h1>
-          </div>
+          <h1 className="truncate font-display text-xl font-bold tracking-tight text-white">
+            Symphony No. 9
+          </h1>
 
-          <button
-            type="button"
-            onClick={() => setShowPlayerSettings(true)}
-            aria-label="Player settings"
-            title="Player Settings"
-            className="relative flex h-9 w-9 items-center justify-center rounded-xl border border-white/15 bg-black/35 text-zinc-100 transition-colors hover:bg-white/10"
-          >
-            <Settings className={`h-4.5 w-4.5 ${scanningPhone ? 'animate-spin' : ''}`} />
-            {(sleepTimerRemainingSec !== null || smartPick.pickMode) && (
-              <span
-                aria-hidden="true"
-                className="absolute right-1.5 top-1.5 h-2 w-2 rounded-full"
-                style={{ backgroundColor: theme.accentLight }}
-              />
-            )}
-          </button>
-        </div>
-
-        {/* Video-Style Single-Row Compact Icon Navigation Strip (All 9 Tabs + Search + Menu) */}
-        <div
-          ref={tabBarRef}
-          className="relative flex items-center justify-between gap-0.5 border-t border-white/10 px-2 py-1.5"
-        >
-          <div className="relative flex flex-1 items-center justify-between">
-            {/* Animated Gliding Pill Indicator aligned with active icon button */}
-            <div
-              ref={pillRef}
-              aria-hidden="true"
-              className="pointer-events-none absolute top-0 bottom-0 rounded-xl border"
-              style={{
-                left: pillMetrics.left,
-                width: pillMetrics.width,
-                opacity: pillMetrics.width > 0 && subTab !== 'search' ? 1 : 0,
-                backgroundColor: theme.accentSoftBg,
-                borderColor: theme.accentBorder,
-                transition:
-                  'left 240ms cubic-bezier(0.22, 1, 0.36, 1), width 240ms cubic-bezier(0.22, 1, 0.36, 1)',
-              }}
-            />
-
-            {(
-              [
-                { id: 'videos', label: 'Videos', icon: <Film className="h-[18px] w-[18px]" /> },
-                { id: 'songs', label: 'Songs', icon: <Play className="h-[18px] w-[18px]" /> },
-                { id: 'audiobooks', label: 'Audiobooks', icon: <BookOpen className="h-[18px] w-[18px]" /> },
-                { id: 'recent', label: 'Recent', icon: <History className="h-[18px] w-[18px]" /> },
-                { id: 'library', label: 'Playlists', icon: <Layers className="h-[18px] w-[18px]" /> },
-                { id: 'folders', label: 'Folders', icon: <Folder className="h-[18px] w-[18px]" /> },
-                { id: 'artists', label: 'Artists', icon: <User className="h-[18px] w-[18px]" /> },
-                { id: 'albums', label: 'Albums', icon: <Disc3 className="h-[18px] w-[18px]" /> },
-                { id: 'queue', label: 'Queue', icon: <ListMusic className="h-[18px] w-[18px]" /> },
-              ] as { id: AudioSubTab; label: string; icon: React.ReactNode }[]
-            ).map((chip) => {
-              const active = subTab === chip.id;
-              return (
-                <button
-                  key={chip.id}
-                  ref={(el) => {
-                    tabButtonRefs.current[chip.id] = el;
-                  }}
-                  type="button"
-                  onClick={() => {
-                    setShowHeaderMoreMenu(false);
-                    handleBackFromSubList();
-                    setSubTab(chip.id);
-                  }}
-                  aria-label={chip.label}
-                  title={chip.label}
-                  className={`relative z-10 flex h-9 flex-1 items-center justify-center rounded-xl transition-colors ${
-                    active ? '' : 'text-zinc-400 hover:bg-white/10 hover:text-zinc-100'
-                  }`}
-                  style={active ? { color: theme.accentLight } : undefined}
-                >
-                  {chip.icon}
-                </button>
-              );
-            })}
-          </div>
-
-          <button
-            type="button"
-            onClick={() => {
-              setShowHeaderMoreMenu(false);
-              handleBackFromSubList();
-              setSubTab((t) => (t === 'search' ? 'songs' : 'search'));
-            }}
-            aria-label="Search tracks"
-            title="Search"
-            className={`relative z-10 flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border transition-colors ${
-              subTab === 'search'
-                ? ''
-                : 'border-transparent text-zinc-300 hover:bg-white/10 hover:text-white'
-            }`}
-            style={
-              subTab === 'search'
-                ? {
-                    backgroundColor: theme.accentSoftBg,
-                    borderColor: theme.accentBorder,
-                    color: theme.accentLight,
-                  }
-                : undefined
-            }
-          >
-            <Search className="h-[18px] w-[18px]" />
-          </button>
-
-          <div className="relative shrink-0">
+          <div className="flex shrink-0 items-center gap-1">
             <button
               type="button"
-              onClick={() => setShowHeaderMoreMenu((v) => !v)}
-              aria-label="More navigation and tools"
-              aria-expanded={showHeaderMoreMenu}
-              title="More"
-              className={`flex h-9 w-8 items-center justify-center rounded-xl transition-colors ${
-                showHeaderMoreMenu
-                  ? 'bg-white/15 text-white'
-                  : 'text-zinc-300 hover:bg-white/10 hover:text-white'
+              onClick={() => {
+                handleBackFromSubList();
+                setSubTab((t) => (t === 'search' ? 'songs' : 'search'));
+              }}
+              aria-label="Search tracks"
+              title="Search"
+              className={`flex h-10 w-10 items-center justify-center rounded-full transition-colors ${
+                subTab === 'search' ? '' : 'text-zinc-200 hover:bg-white/10 hover:text-white'
               }`}
+              style={
+                subTab === 'search'
+                  ? {
+                      backgroundColor: theme.accentSoftBg,
+                      color: theme.accentLight,
+                    }
+                  : undefined
+              }
             >
-              <MoreVertical className="h-[18px] w-[18px]" />
+              <Search className="h-5 w-5" />
             </button>
 
-            {showHeaderMoreMenu && (
-              <>
-                <div
+            <button
+              type="button"
+              onClick={() => setShowPlayerSettings(true)}
+              aria-label="Player settings"
+              title="Player Settings"
+              className="relative flex h-10 w-10 items-center justify-center rounded-full text-zinc-200 transition-colors hover:bg-white/10 hover:text-white"
+            >
+              <Settings className={`h-5 w-5 ${scanningPhone ? 'animate-spin' : ''}`} />
+              {(sleepTimerRemainingSec !== null || smartPick.pickMode) && (
+                <span
                   aria-hidden="true"
-                  onClick={() => setShowHeaderMoreMenu(false)}
-                  className="fixed inset-0 z-40"
+                  className="absolute right-2 top-2 h-2 w-2 rounded-full"
+                  style={{ backgroundColor: theme.accentLight }}
                 />
-                <div
-                  className="absolute right-0 top-11 z-50 w-56 overflow-hidden rounded-2xl border border-white/15 bg-zinc-950/95 p-1.5 shadow-2xl backdrop-blur-xl"
-                >
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setShowHeaderMoreMenu(false);
-                      onOpenWorkspace('pdf');
-                    }}
-                    className="flex min-h-[42px] w-full items-center justify-between rounded-xl px-3 text-xs font-medium text-zinc-100 hover:bg-white/10"
-                  >
-                    <span className="flex items-center gap-2.5">
-                      <FileText className="h-4 w-4 text-rose-400" />
-                      <span>PDF Reader</span>
-                    </span>
-                    {pdfEntries.length > 0 && (
-                      <span className="font-mono text-[10px] text-zinc-400">{pdfEntries.length}</span>
-                    )}
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setShowHeaderMoreMenu(false);
-                      setShowLinksSheet(true);
-                    }}
-                    className="flex min-h-[42px] w-full items-center justify-between rounded-xl px-3 text-xs font-medium text-zinc-100 hover:bg-white/10"
-                  >
-                    <span className="flex items-center gap-2.5">
-                      <Link2 className="h-4 w-4 text-sky-400" />
-                      <span>Saved Links</span>
-                    </span>
-                    {savedLinks.length > 0 && (
-                      <span className="font-mono text-[10px] text-zinc-400">{savedLinks.length}</span>
-                    )}
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setShowHeaderMoreMenu(false);
-                      void onScanPhoneSongs(() => phoneFolderScanInputRef.current?.click());
-                    }}
-                    className="flex min-h-[42px] w-full items-center gap-2.5 rounded-xl px-3 text-xs font-medium text-zinc-100 hover:bg-white/10"
-                  >
-                    <RefreshCw className={`h-4 w-4 ${scanningPhone ? 'animate-spin' : ''}`} />
-                    <span>Scan Phone Songs</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setShowHeaderMoreMenu(false);
-                      onOpenPermissions();
-                    }}
-                    className="flex min-h-[42px] w-full items-center gap-2.5 rounded-xl px-3 text-xs font-medium text-zinc-100 hover:bg-white/10"
-                  >
-                    <FolderOpen className="h-4 w-4 text-amber-400" />
-                    <span>Storage &amp; Permissions</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setShowHeaderMoreMenu(false);
-                      onOpenGestureSecurity();
-                    }}
-                    className="flex min-h-[42px] w-full items-center gap-2.5 rounded-xl px-3 text-xs font-medium text-zinc-100 hover:bg-white/10"
-                  >
-                    <Lock className="h-4 w-4 text-violet-400" />
-                    <span>{gestureLockEnabled ? 'Gesture Lock (On)' : 'Gesture Lock'}</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setShowHeaderMoreMenu(false);
-                      onExportStandaloneHtml();
-                    }}
-                    className="flex min-h-[42px] w-full items-center gap-2.5 rounded-xl px-3 text-xs font-medium text-zinc-100 hover:bg-white/10"
-                  >
-                    <FileCode2 className="h-4 w-4 text-emerald-400" />
-                    <span>Export Standalone HTML</span>
-                  </button>
-                </div>
-              </>
-            )}
+              )}
+            </button>
           </div>
         </div>
 
-        {/* Inline Action Strip + Filter Chips (shown when browsing library tabs) */}
-        {(audioEntries.length > 0 || videoEntries.length > 0) &&
-          !isInsideSubList &&
-          subTab !== 'search' && (
-            <div className="space-y-2 border-t border-white/10 px-3 py-2">
-              <div className="flex items-center gap-1.5">
-                <div className="flex min-w-0 flex-1 items-center gap-2 rounded-xl border border-white/15 bg-black/35 px-2.5">
-                  <Search className="h-3.5 w-3.5 shrink-0 text-zinc-400" />
-                  <input
-                    type="text"
-                    value={searchQuery}
-                    onChange={(e) => setSearchQuery(e.target.value)}
-                    placeholder="Search by title, album..."
-                    className="min-h-[34px] w-full bg-transparent text-xs text-zinc-100 placeholder:text-zinc-500 focus:outline-none"
-                  />
-                  {searchQuery && (
-                    <button
-                      type="button"
-                      onClick={() => setSearchQuery('')}
-                      aria-label="Clear filter"
-                      className="text-zinc-400 hover:text-white"
-                    >
-                      <X className="h-3.5 w-3.5" />
-                    </button>
-                  )}
-                </div>
+        {/* Horizontal Scrollable Pill Sub-Tabs */}
+        <div
+          ref={tabBarRef}
+          className="no-scrollbar relative flex items-center gap-1 overflow-x-auto px-3 pb-2.5"
+        >
+          <div
+            ref={pillRef}
+            aria-hidden="true"
+            className="pointer-events-none absolute top-0 bottom-2.5 rounded-full shadow-sm"
+            style={{
+              left: pillMetrics.left,
+              width: pillMetrics.width,
+              opacity: pillMetrics.width > 0 && subTab !== 'search' ? 1 : 0,
+              backgroundImage: accentGradient,
+              transition:
+                'left 240ms cubic-bezier(0.22, 1, 0.36, 1), width 240ms cubic-bezier(0.22, 1, 0.36, 1)',
+            }}
+          />
 
-                <button
-                  type="button"
-                  onClick={() => {
-                    if (smartPick.pickMode) {
-                      smartPick.exitPickMode();
-                    } else if (activePickScopeIds.length > 0) {
-                      smartPick.togglePickMode();
-                    }
-                  }}
-                  aria-label="Select multiple tracks"
-                  title="Select tracks"
-                  className="flex h-[34px] w-[34px] shrink-0 items-center justify-center rounded-xl border transition-colors"
-                  style={
-                    smartPick.pickMode
-                      ? {
-                          backgroundColor: theme.accentSoftBg,
-                          borderColor: theme.accentBorder,
-                          color: theme.accentLight,
-                        }
-                      : {
-                          backgroundColor: 'rgba(0,0,0,0.35)',
-                          borderColor: 'rgba(255,255,255,0.14)',
-                          color: '#d4d4d8',
-                        }
-                  }
-                >
-                  <ListChecks className="h-4 w-4" />
-                </button>
-
-                <SortControl
-                  value={sortState}
-                  onChange={handleSortChange}
-                  options={['folder', 'alpha', 'dateAdded', 'year', 'size', 'plays']}
-                  accent="amber"
-                  compact
-                />
-
-                <button
-                  type="button"
-                  onClick={() =>
-                    void onScanPhoneSongs(() => phoneFolderScanInputRef.current?.click())
-                  }
-                  disabled={scanningPhone}
-                  aria-label="Scan library"
-                  title="Scan Phone Songs"
-                  className="flex h-[34px] w-[34px] shrink-0 items-center justify-center rounded-xl border border-white/15 bg-black/35 text-zinc-200 transition-colors hover:bg-white/10 disabled:opacity-50"
-                >
-                  <RefreshCw className={`h-3.5 w-3.5 ${scanningPhone ? 'animate-spin' : ''}`} />
-                </button>
-
-                <button
-                  type="button"
-                  onClick={() => {
-                    uploadTargetFolderRef.current = undefined;
-                    uploadFolderInputRef.current?.click();
-                  }}
-                  aria-label="Upload folder"
-                  title="Upload Music Folder"
-                  className="flex h-[34px] w-[34px] shrink-0 items-center justify-center rounded-xl border border-white/15 bg-black/35 text-zinc-200 transition-colors hover:bg-white/10"
-                >
-                  <FolderOpen className="h-3.5 w-3.5" />
-                </button>
-              </div>
-
-              <div className="no-scrollbar flex items-center gap-1.5 overflow-x-auto">
-                {subTab === 'songs' ? (
-                  <>
-                    <button
-                      type="button"
-                      onClick={() => setSongsQuickFilter('all')}
-                      className="min-h-[28px] shrink-0 rounded-xl border px-3 text-[11px] font-semibold whitespace-nowrap transition-colors"
-                      style={
-                        songsQuickFilter === 'all'
-                          ? {
-                              backgroundColor: theme.accentSoftBg,
-                              borderColor: theme.accentBorder,
-                              color: theme.accentLight,
-                            }
-                          : {
-                              backgroundColor: 'rgba(0,0,0,0.35)',
-                              borderColor: 'rgba(255,255,255,0.12)',
-                              color: '#d4d4d8',
-                            }
-                      }
-                    >
-                      All ({songEntries.length})
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setSongsQuickFilter('favorites')}
-                      className="min-h-[28px] shrink-0 rounded-xl border px-3 text-[11px] font-semibold whitespace-nowrap transition-colors"
-                      style={
-                        songsQuickFilter === 'favorites'
-                          ? {
-                              backgroundColor: theme.accentSoftBg,
-                              borderColor: theme.accentBorder,
-                              color: theme.accentLight,
-                            }
-                          : {
-                              backgroundColor: 'rgba(0,0,0,0.35)',
-                              borderColor: 'rgba(255,255,255,0.12)',
-                              color: '#d4d4d8',
-                            }
-                      }
-                    >
-                      Favorites
-                    </button>
-                  </>
-                ) : (
+          {(
+            [
+              {
+                id: 'videos',
+                label: 'Videos',
+                icon: <Film className="h-3.5 w-3.5 shrink-0" />,
+                count: videoEntries.length > 0 ? videoEntries.length : undefined,
+              },
+              { id: 'songs', label: 'Songs' },
+              {
+                id: 'audiobooks',
+                label: 'Audiobooks',
+                icon: <BookOpen className="h-3.5 w-3.5 shrink-0" />,
+              },
+              { id: 'recent', label: 'Recent' },
+              { id: 'library', label: 'Playlists' },
+              { id: 'folders', label: 'Folders' },
+              { id: 'artists', label: 'Artists' },
+              { id: 'albums', label: 'Albums' },
+              { id: 'queue', label: 'Queue' },
+            ] as { id: AudioSubTab; label: string; icon?: React.ReactNode; count?: number }[]
+          ).map((chip) => {
+            const active = subTab === chip.id;
+            return (
+              <button
+                key={chip.id}
+                ref={(el) => {
+                  tabButtonRefs.current[chip.id] = el;
+                }}
+                type="button"
+                onClick={() => {
+                  handleBackFromSubList();
+                  setSubTab(chip.id);
+                }}
+                className={`relative z-10 flex h-8 shrink-0 items-center gap-1.5 rounded-full px-3.5 text-sm whitespace-nowrap transition-colors ${
+                  active ? 'font-semibold' : 'font-medium text-zinc-200 hover:text-white'
+                }`}
+                style={active ? { color: theme.accentContrastText } : undefined}
+              >
+                {chip.icon}
+                <span>{chip.label}</span>
+                {chip.count !== undefined && (
                   <span
-                    className="inline-flex min-h-[28px] shrink-0 items-center rounded-xl border px-3 text-[11px] font-semibold whitespace-nowrap"
-                    style={{
-                      backgroundColor: theme.accentSoftBg,
-                      borderColor: theme.accentBorder,
-                      color: theme.accentLight,
-                    }}
+                    className={`font-mono text-[11px] tabular-nums ${
+                      active ? 'opacity-80' : 'text-zinc-400'
+                    }`}
                   >
-                    {subTab === 'videos'
-                      ? `Videos (${videoEntries.length})`
-                      : subTab === 'audiobooks'
-                        ? `Audiobooks (${audiobookEntries.length})`
-                        : subTab === 'recent'
-                          ? `Recent (${recentlyPlayedTracks.length})`
-                          : subTab === 'library'
-                            ? 'Playlists'
-                            : subTab === 'folders'
-                              ? `Folders (${audioFolders.length})`
-                              : subTab === 'artists'
-                                ? `Artists (${artistsList.length})`
-                                : subTab === 'albums'
-                                  ? `Albums (${albumsList.length})`
-                                  : `Queue (${queueIds.length})`}
+                    {chip.count}
                   </span>
                 )}
-
-                <button
-                  type="button"
-                  onClick={() => onOpenWorkspace('pdf')}
-                  className="flex min-h-[28px] shrink-0 items-center gap-1 rounded-xl border border-white/12 bg-black/35 px-2.5 text-[11px] font-medium text-zinc-200 hover:bg-white/10 whitespace-nowrap"
-                >
-                  <FileText className="h-3 w-3 text-rose-400" />
-                  <span>PDF</span>
-                  {pdfEntries.length > 0 && (
-                    <span className="font-mono text-[10px] opacity-75">{pdfEntries.length}</span>
-                  )}
-                </button>
-
-                <button
-                  type="button"
-                  onClick={() => setShowLinksSheet(true)}
-                  className="flex min-h-[28px] shrink-0 items-center gap-1 rounded-xl border border-white/12 bg-black/35 px-2.5 text-[11px] font-medium text-zinc-200 hover:bg-white/10 whitespace-nowrap"
-                >
-                  <Link2 className="h-3 w-3 text-sky-400" />
-                  <span>Links</span>
-                  {savedLinks.length > 0 && (
-                    <span className="font-mono text-[10px] opacity-75">{savedLinks.length}</span>
-                  )}
-                </button>
-              </div>
-            </div>
-          )}
+              </button>
+            );
+          })}
+        </div>
       </div>
 
       {/* Empty Device State when no audio or video files loaded */}
@@ -2644,7 +2414,7 @@ export const AudioWorkspace: React.FC<AudioWorkspaceProps> = ({
                     <input
                       ref={videoUploadInputRef}
                       type="file"
-                      accept="video/*,.mp4,.mkv,.webm,.mov,.avi,.m4v,.srt,.vtt,.ass,.ssa"
+                      accept={`${VIDEO_FILE_ACCEPT},.srt,.vtt,.ass,.ssa`}
                       multiple
                       onChange={(e) => {
                         if (e.target.files && e.target.files.length > 0) {
@@ -2833,116 +2603,9 @@ export const AudioWorkspace: React.FC<AudioWorkspaceProps> = ({
                     </button>
                   </div>
                 ) : (
-                  <>
-                    {recentlyPlayedTracks.length > 0 && (
-                      <section
-                        aria-label="Recently Played"
-                        className="border-b border-white/10 px-4 pt-3 pb-3.5"
-                      >
-                        <div className="mb-2.5 flex items-center justify-between gap-2">
-                          <div className="flex items-center gap-2">
-                            <History className="h-4 w-4" style={{ color: theme.accentLight }} />
-                            <h2 className="font-display text-sm font-semibold tracking-tight text-white">
-                              Recently Played
-                            </h2>
-                            <span className="font-mono text-[11px] text-zinc-400">
-                              ({recentlyPlayedTracks.length})
-                            </span>
-                          </div>
-                          <button
-                            type="button"
-                            onClick={() => {
-                              handleBackFromSubList();
-                              setSubTab('recent');
-                            }}
-                            className="flex items-center gap-1 rounded-full px-2.5 py-1 text-xs font-medium hover:bg-white/10"
-                            style={{ color: theme.accentLight }}
-                          >
-                            <span>See all</span>
-                            <ChevronRight className="h-3.5 w-3.5" />
-                          </button>
-                        </div>
-
-                        <div
-                          data-horizontal-shelf="true"
-                          className="no-scrollbar flex gap-2.5 overflow-x-auto pb-0.5"
-                        >
-                          {recentShelfTracks.map(({ entry, meta }) => {
-                            const isActive = currentTrackId === entry.id;
-                            return (
-                              <button
-                                key={`recent-card-${entry.id}`}
-                                type="button"
-                                onClick={() => {
-                                  if (isActive) {
-                                    setShowArtControls(true);
-                                    setPlayerSheetOpen(true);
-                                  } else {
-                                    onPlayTrack(entry.id, recentlyPlayedIds);
-                                  }
-                                }}
-                                className={`group flex w-28 shrink-0 flex-col rounded-2xl border p-2 text-left transition-colors ${
-                                  isActive
-                                    ? ''
-                                    : wallpaperActive
-                                      ? 'border-white/15 bg-black/75 hover:bg-black/85'
-                                      : 'border-zinc-800/80 bg-zinc-900/80 hover:bg-zinc-900'
-                                }`}
-                                style={
-                                  isActive
-                                    ? {
-                                        borderColor: theme.accentBorder,
-                                        backgroundColor: theme.accentSoftBg,
-                                      }
-                                    : undefined
-                                }
-                              >
-                                <div className="relative mb-2 aspect-square w-full overflow-hidden rounded-xl bg-zinc-900">
-                                  {!ignoreTrackArt && meta.coverUrl ? (
-                                    <img
-                                      src={meta.coverUrl}
-                                      alt={meta.title}
-                                      loading="lazy"
-                                      decoding="async"
-                                      referrerPolicy="no-referrer"
-                                      className="h-full w-full object-cover transition-transform group-hover:scale-105"
-                                    />
-                                  ) : (
-                                    <div className="flex h-full w-full items-center justify-center bg-zinc-900 text-zinc-500">
-                                      <Music className="h-6 w-6" />
-                                    </div>
-                                  )}
-                                  <span
-                                    className="absolute bottom-1.5 right-1.5 flex h-6 w-6 items-center justify-center rounded-full bg-black/80"
-                                    style={{ color: theme.accentLight }}
-                                  >
-                                    {isActive && isPlaying ? (
-                                      <Pause className="h-3 w-3" />
-                                    ) : (
-                                      <Play className="ml-0.5 h-3 w-3" />
-                                    )}
-                                  </span>
-                                </div>
-                                <p
-                                  className={`truncate text-xs font-medium ${
-                                    isActive ? '' : 'text-white'
-                                  }`}
-                                  style={isActive ? { color: theme.accentLight } : undefined}
-                                >
-                                  {meta.title}
-                                </p>
-                                <p className="truncate font-mono text-[10px] text-zinc-400">
-                                  {formatPlayedAgo(meta.lastPlayedAt)}
-                                </p>
-                              </button>
-                            );
-                          })}
-                        </div>
-                      </section>
-                    )}
-
+                  <div className="divide-y divide-white/[0.06]">
                     {visibleSongs.map((entry) => renderSongRow(entry, visibleSongIds))}
-                  </>
+                  </div>
                 )}
               </div>
               )}
@@ -4346,45 +4009,39 @@ export const AudioWorkspace: React.FC<AudioWorkspaceProps> = ({
               </div>
             </button>
 
-            <div data-mini-no-drag="true" className="flex shrink-0 items-center gap-1">
+            <div data-mini-no-drag="true" className="flex shrink-0 items-center gap-2">
               <button
                 type="button"
-                onClick={() => onToggleFavorite(currentEntry.id)}
-                aria-label={currentMeta.isFavorite ? 'Remove favorite' : 'Add to favorites'}
-                className="flex h-10 w-10 items-center justify-center rounded-full transition-colors hover:bg-white/10"
-                style={{ color: effectivePalette.mutedText }}
+                onClick={onCycleRepeat}
+                aria-label={`Repeat: ${repeatMode}`}
+                className="relative flex h-10 w-10 items-center justify-center rounded-full transition-colors hover:bg-white/10"
+                style={{
+                  color: repeatMode !== 'off' ? theme.accentLight : effectivePalette.mutedText,
+                }}
               >
-                <Heart
-                  className={`h-4.5 w-4.5 ${currentMeta.isFavorite ? 'fill-rose-500 text-rose-500' : ''}`}
-                />
+                <Repeat className="h-4.5 w-4.5" />
+                {repeatMode === 'one' && (
+                  <span className="absolute right-1.5 top-1.5 font-mono text-[9px] font-bold">
+                    1
+                  </span>
+                )}
               </button>
 
               <button
                 type="button"
                 onClick={onTogglePlayPause}
                 aria-label={isPlaying ? 'Pause' : 'Play'}
-                className="flex h-10 w-10 items-center justify-center rounded-xl border transition-transform active:scale-95"
+                className="flex h-11 w-11 items-center justify-center rounded-full shadow-md transition-transform active:scale-95"
                 style={{
-                  backgroundColor: wallpaperActive ? theme.accent : effectivePalette.pillBg,
-                  borderColor: wallpaperActive ? theme.accentBorder : effectivePalette.subtleBorder,
-                  color: wallpaperActive ? theme.accentContrastText : effectivePalette.text,
+                  backgroundColor: theme.accent,
+                  color: theme.accentContrastText,
                 }}
               >
                 {isPlaying ? (
-                  <Pause className="h-4.5 w-4.5" />
+                  <Pause className="h-5 w-5" />
                 ) : (
-                  <Play className="ml-0.5 h-4.5 w-4.5" />
+                  <Play className="ml-0.5 h-5 w-5" />
                 )}
-              </button>
-
-              <button
-                type="button"
-                onClick={onNextTrack}
-                aria-label="Next track"
-                className="flex h-10 w-10 items-center justify-center rounded-full transition-colors hover:bg-white/10"
-                style={{ color: effectivePalette.text }}
-              >
-                <SkipForward className="h-4.5 w-4.5" />
               </button>
             </div>
           </div>
@@ -4502,6 +4159,23 @@ export const AudioWorkspace: React.FC<AudioWorkspaceProps> = ({
                       </button>
 
                       <div className="flex items-center gap-1">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            clearArtControlsTimer();
+                            openLyricsForEntry(currentEntry, false);
+                          }}
+                          aria-label="Lyrics"
+                          title="Lyrics"
+                          className={`flex h-10 w-10 items-center justify-center rounded-full transition-colors hover:bg-white/15 ${
+                            currentMeta.lyrics?.trim()
+                              ? 'text-amber-300'
+                              : 'text-white/80 hover:text-white'
+                          }`}
+                        >
+                          <FileText className="h-4.5 w-4.5" />
+                        </button>
+
                         <button
                           type="button"
                           onClick={() => {
@@ -4849,6 +4523,20 @@ export const AudioWorkspace: React.FC<AudioWorkspaceProps> = ({
                     </span>
 
                     <div className="flex items-center gap-0.5">
+                      <button
+                        type="button"
+                        onClick={() => openLyricsForEntry(currentEntry, false)}
+                        aria-label="Lyrics"
+                        title="Lyrics"
+                        className="flex h-11 w-11 items-center justify-center rounded-full transition-colors hover:bg-black/10"
+                        style={{
+                          color: currentMeta.lyrics?.trim()
+                            ? theme.accentLight
+                            : effectivePalette.mutedText,
+                        }}
+                      >
+                        <FileText className="h-4.5 w-4.5" />
+                      </button>
                       <button
                         type="button"
                         onClick={() => setShowSleepTimerModal(true)}
@@ -5283,7 +4971,7 @@ export const AudioWorkspace: React.FC<AudioWorkspaceProps> = ({
         ref={audiobookUploadInputRef}
         type="file"
         multiple
-        accept="audio/*,.mp3,.m4a,.m4b,.aac,.flac,.wav,.ogg,.oga,.opus,.weba,.wma"
+        accept={AUDIO_FILE_ACCEPT}
         className="hidden"
         onChange={(e) => {
           const files = e.target.files;
@@ -5304,7 +4992,7 @@ export const AudioWorkspace: React.FC<AudioWorkspaceProps> = ({
         ref={manualAudiobookUploadInputRef}
         type="file"
         multiple
-        accept="audio/*,.mp3,.m4a,.m4b,.aac,.flac,.wav,.ogg,.oga,.opus,.weba,.wma"
+        accept={AUDIO_FILE_ACCEPT}
         className="hidden"
         onChange={(e) => {
           const files = e.target.files;
@@ -5420,6 +5108,23 @@ export const AudioWorkspace: React.FC<AudioWorkspaceProps> = ({
               >
                 <Edit3 className="h-4 w-4 text-violet-400" />
                 <span>Modify artwork & tags (on phone)</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => {
+                  const target = actionTrack;
+                  setActionTrack(null);
+                  openLyricsForEntry(target, false);
+                }}
+                className="flex min-h-[48px] w-full items-center gap-3 rounded-xl px-3 text-sm text-zinc-100 hover:bg-zinc-800"
+              >
+                <FileText className="h-4 w-4 text-amber-400" />
+                <span>
+                  {getMeta(actionTrack).lyrics?.trim()
+                    ? 'Lyrics (View / Edit)'
+                    : 'Add Lyrics'}
+                </span>
               </button>
 
               <button
@@ -6518,6 +6223,36 @@ export const AudioWorkspace: React.FC<AudioWorkspaceProps> = ({
                 </button>
               )}
 
+              <button
+                type="button"
+                onClick={() => {
+                  setShowPlayerSettings(false);
+                  uploadTargetFolderRef.current = undefined;
+                  uploadFolderInputRef.current?.click();
+                }}
+                className="flex min-h-[46px] w-full items-center gap-3 rounded-xl border border-zinc-800 bg-zinc-950 px-3.5 text-sm text-zinc-100 hover:bg-zinc-900"
+              >
+                <Upload className="h-4 w-4 text-amber-400" />
+                <span>Upload Music Folder</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => {
+                  setShowPlayerSettings(false);
+                  setShowLinksSheet(true);
+                }}
+                className="flex min-h-[46px] w-full items-center justify-between gap-3 rounded-xl border border-zinc-800 bg-zinc-950 px-3.5 text-sm text-zinc-100 hover:bg-zinc-900"
+              >
+                <span className="flex items-center gap-3">
+                  <Link2 className="h-4 w-4 text-sky-400" />
+                  <span>Saved Links</span>
+                </span>
+                {savedLinks.length > 0 && (
+                  <span className="font-mono text-xs text-zinc-400">{savedLinks.length}</span>
+                )}
+              </button>
+
               {!wallpaperConfig && (
                 <button
                   type="button"
@@ -6766,6 +6501,234 @@ export const AudioWorkspace: React.FC<AudioWorkspaceProps> = ({
                     </div>
                   );
                 })
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Lyrics Viewer & Editor Modal */}
+      {lyricsModalEntry && (
+        <div
+          className="fixed inset-0 z-50 flex items-end justify-center bg-black/80 sm:items-center sm:p-4"
+          onClick={() => setLyricsModalEntry(null)}
+          role="dialog"
+          aria-modal="true"
+          aria-label="Song lyrics"
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="flex max-h-[85dvh] w-full max-w-lg flex-col rounded-t-3xl border border-zinc-800 bg-[#141418] text-zinc-100 sm:rounded-2xl"
+          >
+            <div className="flex items-center justify-between gap-3 border-b border-zinc-800 px-5 py-3.5">
+              <div className="min-w-0 flex-1">
+                <h3 className="truncate font-display text-base font-semibold text-white">
+                  {getMeta(lyricsModalEntry).title}
+                </h3>
+                <p className="truncate text-xs text-zinc-400">
+                  {getMeta(lyricsModalEntry).artist !== '<unknown>'
+                    ? getMeta(lyricsModalEntry).artist
+                    : 'Lyrics'}
+                  {parsedModalLyrics.hasTimestamps && !lyricsEditing ? ' · Synced' : ''}
+                </p>
+              </div>
+              <div className="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => lyricsFileInputRef.current?.click()}
+                  className="flex h-9 items-center gap-1 rounded-xl border border-zinc-700 bg-zinc-900 px-2.5 text-xs font-medium text-zinc-200 hover:bg-zinc-800"
+                  title="Import .lrc or .txt lyrics file"
+                >
+                  <Upload className="h-3.5 w-3.5" />
+                  <span>.lrc</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setLyricsStatusMsg(null);
+                    setLyricsEditing((v) => !v);
+                  }}
+                  className={`flex h-9 items-center gap-1 rounded-xl px-3 text-xs font-medium transition-colors ${
+                    lyricsEditing
+                      ? 'bg-zinc-800 text-zinc-200 hover:bg-zinc-700'
+                      : 'bg-violet-600 text-white hover:bg-violet-500'
+                  }`}
+                >
+                  <Edit3 className="h-3.5 w-3.5" />
+                  <span>{lyricsEditing ? 'View' : 'Edit'}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setLyricsModalEntry(null)}
+                  aria-label="Close lyrics"
+                  className="flex h-9 w-9 items-center justify-center rounded-full text-zinc-400 hover:bg-zinc-800 hover:text-white"
+                >
+                  <X className="h-5 w-5" />
+                </button>
+              </div>
+              <input
+                ref={lyricsFileInputRef}
+                type="file"
+                accept=".lrc,.txt,text/plain"
+                className="hidden"
+                onChange={async (e) => {
+                  const f = e.target.files?.[0];
+                  e.target.value = '';
+                  if (!f) return;
+                  try {
+                    const txt = (await f.text()).replace(/^\uFEFF/, '').trim();
+                    setLyricsDraft(txt);
+                    setLyricsEditing(true);
+                    setLyricsStatusMsg(`Loaded ${f.name}. Tap Save to write to song.`);
+                  } catch {
+                    setLyricsStatusMsg('Could not read lyrics file.');
+                  }
+                }}
+              />
+            </div>
+
+            <div className="steady-scroll flex-1 overflow-y-auto px-5 py-4">
+              {lyricsEditing ? (
+                <div className="space-y-3">
+                  <textarea
+                    rows={12}
+                    value={lyricsDraft}
+                    onChange={(e) => setLyricsDraft(e.target.value)}
+                    className="steady-scroll w-full rounded-xl border border-zinc-800 bg-zinc-900 px-3.5 py-3 text-sm leading-relaxed text-zinc-100 focus:border-violet-500 focus:outline-none"
+                    placeholder="Type or paste lyrics here...&#10;&#10;Synced .lrc example:&#10;[00:12.40] First line of the song&#10;[00:18.00] Second line of the song"
+                  />
+                  {lyricsStatusMsg && (
+                    <p className="rounded-xl border border-emerald-500/30 bg-emerald-500/10 px-3 py-2 text-xs text-emerald-300">
+                      {lyricsStatusMsg}
+                    </p>
+                  )}
+                  <div className="flex items-center justify-between gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setLyricsDraft('')}
+                      disabled={!lyricsDraft.trim() || lyricsSaving}
+                      className="flex min-h-[42px] items-center gap-1.5 rounded-xl border border-zinc-800 px-3 text-xs font-medium text-zinc-400 hover:border-red-500/40 hover:text-red-400 disabled:opacity-40"
+                    >
+                      <Trash2 className="h-3.5 w-3.5" />
+                      <span>Clear</span>
+                    </button>
+                    <button
+                      type="button"
+                      disabled={lyricsSaving || !onSaveTrackLyrics}
+                      onClick={async () => {
+                        if (!onSaveTrackLyrics || !lyricsModalEntry) return;
+                        setLyricsSaving(true);
+                        setLyricsStatusMsg(null);
+                        try {
+                          const res = await onSaveTrackLyrics(
+                            lyricsModalEntry.id,
+                            lyricsDraft.trim()
+                          );
+                          setLyricsEditing(false);
+                          setLyricsStatusMsg(
+                            res?.wroteToStorage
+                              ? 'Saved lyrics to device storage (song date preserved).'
+                              : 'Saved lyrics in library (song date preserved).'
+                          );
+                        } finally {
+                          setLyricsSaving(false);
+                        }
+                      }}
+                      className="flex min-h-[42px] flex-1 items-center justify-center gap-2 rounded-xl bg-violet-600 px-4 text-sm font-semibold text-white hover:bg-violet-500 disabled:opacity-50"
+                    >
+                      <Check className="h-4 w-4" />
+                      <span>{lyricsSaving ? 'Saving...' : 'Save Lyrics'}</span>
+                    </button>
+                  </div>
+                </div>
+              ) : parsedModalLyrics.lines.length === 0 ? (
+                <div className="flex flex-col items-center justify-center py-12 text-center">
+                  <FileText className="mb-3 h-10 w-10 text-zinc-600" />
+                  <p className="text-sm font-medium text-zinc-200">No lyrics added yet</p>
+                  <p className="mt-1 max-w-xs text-xs text-zinc-400">
+                    Paste plain text or import a synced .lrc file to display lyrics here.
+                  </p>
+                  <div className="mt-5 flex items-center gap-2.5">
+                    <button
+                      type="button"
+                      onClick={() => setLyricsEditing(true)}
+                      className="flex min-h-[42px] items-center gap-1.5 rounded-xl bg-violet-600 px-4 text-sm font-semibold text-white hover:bg-violet-500"
+                    >
+                      <Edit3 className="h-4 w-4" />
+                      <span>Add Lyrics</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => lyricsFileInputRef.current?.click()}
+                      className="flex min-h-[42px] items-center gap-1.5 rounded-xl border border-zinc-700 bg-zinc-900 px-4 text-sm font-medium text-zinc-200 hover:bg-zinc-800"
+                    >
+                      <Upload className="h-4 w-4" />
+                      <span>Import .lrc / .txt</span>
+                    </button>
+                  </div>
+                </div>
+              ) : (
+                <div className="space-y-1.5">
+                  {lyricsStatusMsg && (
+                    <p className="mb-3 rounded-xl border border-emerald-500/30 bg-emerald-500/10 px-3 py-2 text-xs text-emerald-300">
+                      {lyricsStatusMsg}
+                    </p>
+                  )}
+                  {parsedModalLyrics.lines.map((line, idx) => {
+                    const isActive = idx === activeModalLyricIndex;
+                    const isViewingPlaying = lyricsModalEntry.id === currentTrackId;
+                    if (!line.text) {
+                      return <div key={`lyr-gap-${idx}`} className="h-3" />;
+                    }
+                    if (line.timeSec !== null) {
+                      return (
+                        <button
+                          key={`lyr-${idx}`}
+                          ref={isActive ? activeLyricLineRef : undefined}
+                          type="button"
+                          onClick={() => {
+                            if (line.timeSec === null) return;
+                            if (isViewingPlaying) {
+                              onSeek(line.timeSec);
+                            } else {
+                              onPlayTrack(lyricsModalEntry.id, undefined, {
+                                startAtSec: line.timeSec,
+                              });
+                            }
+                          }}
+                          className={`flex w-full items-baseline gap-2.5 rounded-xl px-3 py-2 text-left transition-colors ${
+                            isActive
+                              ? 'bg-amber-500/20 text-white'
+                              : 'text-zinc-300 hover:bg-zinc-900/90 hover:text-white'
+                          }`}
+                        >
+                          <span
+                            className={`shrink-0 font-mono text-[11px] tabular-nums ${
+                              isActive ? 'font-semibold text-amber-300' : 'text-zinc-500'
+                            }`}
+                          >
+                            {formatCountdown(line.timeSec)}
+                          </span>
+                          <span
+                            className={`text-sm leading-relaxed ${
+                              isActive ? 'font-semibold text-white' : 'text-zinc-200'
+                            }`}
+                          >
+                            {line.text}
+                          </span>
+                        </button>
+                      );
+                    }
+                    return (
+                      <p
+                        key={`lyr-${idx}`}
+                        className="px-2 py-0.5 text-[15px] leading-relaxed text-zinc-200"
+                      >
+                        {line.text}
+                      </p>
+                    );
+                  })}
+                </div>
               )}
             </div>
           </div>

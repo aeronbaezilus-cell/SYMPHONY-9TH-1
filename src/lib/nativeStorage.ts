@@ -91,6 +91,17 @@ interface InternalStoragePluginInterface {
     mimeType?: string;
   }) => Promise<{ saved: boolean; location?: string }>;
   openVideoExternal?: (options: { absolutePath: string }) => Promise<{ opened: boolean }>;
+  beginNativeFileWrite?: () => Promise<{ sessionId?: string; error?: string }>;
+  appendNativeFileChunk?: (options: {
+    sessionId: string;
+    base64Chunk: string;
+  }) => Promise<{ ok: boolean }>;
+  commitNativeFileWritePreservingDate?: (options: {
+    sessionId: string;
+    absolutePath: string;
+    preserveLastModifiedMs?: number;
+  }) => Promise<{ written: boolean; size?: number; lastModified?: number }>;
+  cancelNativeFileWrite?: (options: { sessionId: string }) => Promise<void>;
 }
 
 function getNativeStoragePlugin(): InternalStoragePluginInterface | null {
@@ -172,6 +183,8 @@ async function probeWeb4kCapabilities(): Promise<{
       'video/mp4; codecs="hvc1.1.6.L153.B0"',
       'video/mp4; codecs="avc1.640033"',
       'video/webm; codecs="vp09.00.51.08"',
+      'video/mp4; codecs="av01.0.12M.08"',
+      'video/webm; codecs="vp8"',
     ];
     for (const contentType of probes) {
       try {
@@ -424,3 +437,74 @@ export async function openNativeVideoExternal(absolutePath: string): Promise<boo
     return false;
   }
 }
+
+function uint8ToBase64(bytes: Uint8Array): string {
+  const CHUNK = 0x8000;
+  let binary = '';
+  for (let i = 0; i < bytes.length; i += CHUNK) {
+    const sub = bytes.subarray(i, Math.min(i + CHUNK, bytes.length));
+    binary += String.fromCharCode(...sub);
+  }
+  return btoa(binary);
+}
+
+/**
+ * Writes updated audio bytes directly to Android internal storage while preserving
+ * the song file's exact original lastModified timestamp.
+ */
+export async function writeNativeAudioFilePreservingDate(
+  absolutePath: string,
+  bytes: Uint8Array,
+  preserveLastModifiedMs?: number
+): Promise<{ written: boolean; size?: number; lastModified?: number }> {
+  const plugin = getNativeStoragePlugin();
+  if (
+    !plugin?.beginNativeFileWrite ||
+    !plugin?.appendNativeFileChunk ||
+    !plugin?.commitNativeFileWritePreservingDate ||
+    !absolutePath ||
+    bytes.byteLength === 0
+  ) {
+    return { written: false };
+  }
+
+  let sessionId = '';
+  try {
+    const start = await plugin.beginNativeFileWrite();
+    if (!start?.sessionId) return { written: false };
+    sessionId = start.sessionId;
+
+    // 1.5 MB binary chunks (multiple of 3 bytes for clean base64 encoding)
+    const CHUNK_BYTES = 1572864;
+    for (let offset = 0; offset < bytes.byteLength; offset += CHUNK_BYTES) {
+      const slice = bytes.subarray(offset, Math.min(offset + CHUNK_BYTES, bytes.byteLength));
+      const res = await plugin.appendNativeFileChunk({
+        sessionId,
+        base64Chunk: uint8ToBase64(slice),
+      });
+      if (!res?.ok) {
+        await plugin.cancelNativeFileWrite?.({ sessionId }).catch(() => {});
+        return { written: false };
+      }
+    }
+
+    const commit = await plugin.commitNativeFileWritePreservingDate({
+      sessionId,
+      absolutePath,
+      preserveLastModifiedMs:
+        preserveLastModifiedMs && preserveLastModifiedMs > 0 ? preserveLastModifiedMs : 0,
+    });
+    sessionId = '';
+    return {
+      written: Boolean(commit?.written),
+      size: typeof commit?.size === 'number' ? commit.size : undefined,
+      lastModified: typeof commit?.lastModified === 'number' ? commit.lastModified : undefined,
+    };
+  } catch {
+    if (sessionId) {
+      await plugin.cancelNativeFileWrite?.({ sessionId }).catch(() => {});
+    }
+    return { written: false };
+  }
+}
+

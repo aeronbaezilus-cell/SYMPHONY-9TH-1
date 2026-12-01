@@ -30,7 +30,7 @@ const STORES = {
   FALLBACK_FILES: 'fallback_files',
 } as const;
 
-export const CURRENT_META_PARSER_VERSION = 3;
+export const CURRENT_META_PARSER_VERSION = 4;
 
 export interface StoredTrackRecord {
   id: string;
@@ -39,6 +39,7 @@ export interface StoredTrackRecord {
   album?: string;
   genre?: string;
   year?: number;
+  lyrics?: string;
   duration?: number;
   coverBlob?: Blob;
   hasCustomCover?: boolean;
@@ -487,6 +488,33 @@ export async function saveFallbackFile(item: StoredFallbackFile): Promise<void> 
   await putInStore(STORES.FALLBACK_FILES, item);
 }
 
+export async function updateFallbackFileData(
+  id: string,
+  blob: Blob,
+  preserveLastModified?: number
+): Promise<boolean> {
+  try {
+    const db = await openDB();
+    const existing = await new Promise<StoredFallbackFile | undefined>((resolve, reject) => {
+      const tx = db.transaction(STORES.FALLBACK_FILES, 'readonly');
+      const req = tx.objectStore(STORES.FALLBACK_FILES).get(id);
+      req.onsuccess = () => resolve(req.result as StoredFallbackFile | undefined);
+      req.onerror = () => reject(req.error);
+    });
+    if (!existing) return false;
+    await putInStore<StoredFallbackFile>(STORES.FALLBACK_FILES, {
+      ...existing,
+      size: blob.size,
+      lastModified: preserveLastModified && preserveLastModified > 0 ? preserveLastModified : existing.lastModified,
+      mimeType: blob.type || existing.mimeType,
+      blob,
+    });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 export async function saveFallbackFilesBatch(items: StoredFallbackFile[]): Promise<number> {
   if (items.length === 0) return 0;
   try {
@@ -575,6 +603,7 @@ export function trackMetadataFromRecord(
     videoHeight: rec?.videoHeight,
     importedAt: rec?.importedAt,
     isAudiobook: Boolean(rec?.isAudiobook),
+    lyrics: rec?.lyrics,
   };
 }
 

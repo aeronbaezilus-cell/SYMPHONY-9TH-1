@@ -1,5 +1,9 @@
 import { DeviceFileEntry } from '../types';
 import { resolveEntryFile } from './fileSystem';
+import {
+  extractFallbackVideoMetaAndPoster,
+  shouldPreferUniversalDecodeFirst,
+} from './universalVideoEngine';
 
 export interface VideoExtractedMeta {
   duration: number;
@@ -10,12 +14,17 @@ export interface VideoExtractedMeta {
 
 /**
  * Extracts a scaled JPEG frame thumbnail, duration, and video pixel dimensions
- * from a local/uploaded video using an offscreen <video> element and canvas.
- * Always cleans up ObjectURLs and media buffers to keep memory tight on mobile devices.
+ * from a local/uploaded video using an offscreen <video> element and canvas,
+ * falling back to the universal FFmpeg decoder for legacy codecs (WMV, DivX, MPEG-1/2, RealVideo, DV, etc.).
  */
 export async function extractVideoThumbnailAndMeta(
   entry: DeviceFileEntry
 ): Promise<VideoExtractedMeta | null> {
+  if (shouldPreferUniversalDecodeFirst(entry) && entry.size > 0 && entry.size <= 300 * 1024 * 1024) {
+    const universal = await extractFallbackVideoMetaAndPoster(entry);
+    if (universal) return universal;
+  }
+
   let srcUrl = entry.nativeUrl || '';
   let needsRevoke = false;
 
@@ -26,7 +35,7 @@ export async function extractVideoThumbnailAndMeta(
     needsRevoke = true;
   }
 
-  return new Promise<VideoExtractedMeta | null>((resolve) => {
+  const nativeMeta = await new Promise<VideoExtractedMeta | null>((resolve) => {
     const video = document.createElement('video');
     video.muted = true;
     video.playsInline = true;
@@ -115,7 +124,7 @@ export async function extractVideoThumbnailAndMeta(
       } else {
         finish(duration > 0 ? { duration, videoWidth, videoHeight } : null);
       }
-    }, 5500);
+    }, 4500);
 
     video.onloadedmetadata = () => {
       if (metaTimer) {
@@ -174,4 +183,15 @@ export async function extractVideoThumbnailAndMeta(
 
     video.src = srcUrl;
   });
+
+  if (nativeMeta && (nativeMeta.coverBlob || (nativeMeta.duration > 0 && nativeMeta.videoWidth > 0))) {
+    return nativeMeta;
+  }
+
+  if (entry.size > 0 && entry.size <= 300 * 1024 * 1024) {
+    const fallbackMeta = await extractFallbackVideoMetaAndPoster(entry);
+    if (fallbackMeta) return fallbackMeta;
+  }
+
+  return nativeMeta;
 }

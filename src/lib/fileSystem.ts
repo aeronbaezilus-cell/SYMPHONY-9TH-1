@@ -2,25 +2,170 @@ import { DeviceFileEntry, FileCategory } from '../types';
 import { StoredFallbackFile } from './storage';
 import { compareFolderPaths, compareNatural } from './sorting';
 
-const AUDIO_EXTS = new Set([
+export const AUDIO_EXTS = new Set([
+  // Standard & Streaming
   'mp3',
-  'flac',
+  'mpga',
+  'mp2',
+  'mp1',
+  'aac',
+  'adts',
   'm4a',
   'm4b',
   'aax',
-  'aac',
-  'wav',
   'ogg',
   'oga',
   'opus',
   'weba',
   'wma',
-  'mpga',
+  // Lossless
+  'flac',
+  'fla',
   'alac',
+  'caf',
+  'wv',
+  'wvc',
+  'ape',
+  'mac',
+  'tta',
+  'wav',
+  'aiff',
+  'aif',
+  'aifc',
+  // Surround Sound & Cinema
+  'ac3',
+  'eac3',
+  'ec3',
+  'dts',
+  'dtshd',
+  'dca',
+  'mlp',
+  'thd',
+  'truehd',
+  // Voice, Retro & Niche
+  'amr',
+  '3ga',
+  'awb',
+  'spx',
+  'oma',
+  'aa3',
+  'at3',
+  'omg',
+  'mpc',
+  'mp+',
+  'mpp',
+  'voc',
+  // MIDI & Tracker Modules
+  'mid',
+  'midi',
+  'kar',
+  'rmi',
+  'mod',
+  's3m',
+  'it',
+  'xm',
+  'mptm',
+  'stm',
+  'mtm',
+  '669',
+  'med',
+  'far',
+  'ult',
+  'okt',
+  'umx',
+  'itp',
+  'ptm',
 ]);
+
+export const AUDIO_FILE_ACCEPT =
+  'audio/*,' +
+  Array.from(AUDIO_EXTS)
+    .map((e) => `.${e}`)
+    .join(',');
+
 const PDF_EXTS = new Set(['pdf']);
 const IMAGE_EXTS = new Set(['jpg', 'jpeg', 'png', 'gif', 'webp', 'avif', 'bmp', 'svg']);
-const VIDEO_EXTS = new Set(['mp4', 'webm', 'mkv', 'mov', 'm4v', 'avi', 'ts', 'm2ts', '3gp', 'flv']);
+export const VIDEO_EXTS = new Set([
+  // Modern & High-Efficiency
+  'mp4',
+  'm4v',
+  'mkv',
+  'webm',
+  'av1',
+  'obu',
+  'ivf',
+  'h264',
+  '264',
+  'avc',
+  'hevc',
+  'h265',
+  '265',
+  // Standard & Web
+  'mpg',
+  'mpeg',
+  'mpe',
+  'mpv',
+  'm1v',
+  'm2v',
+  'mp2',
+  'vob',
+  'dat',
+  'mod',
+  'tod',
+  'ts',
+  'm2ts',
+  'mts',
+  'avi',
+  'divx',
+  'xvid',
+  'ogv',
+  'ogm',
+  'ogx',
+  // Windows & Apple
+  'wmv',
+  'asf',
+  'wm',
+  'vc1',
+  'mov',
+  'qt',
+  'mqv',
+  // Legacy & Professional
+  '3gp',
+  '3g2',
+  'flv',
+  'f4v',
+  'h261',
+  '261',
+  'h263',
+  '263',
+  'dv',
+  'dif',
+  'mjpeg',
+  'mjpg',
+  'mjp',
+  'drc',
+  'dirac',
+  'vc2',
+  'vp3',
+  'vp5',
+  'vp6',
+  'rm',
+  'rmvb',
+  'rv',
+  'rv10',
+  'rv20',
+  'rv30',
+  'rv40',
+  'nsv',
+  'wtv',
+  'mxf',
+]);
+
+export const VIDEO_FILE_ACCEPT =
+  'video/*,' +
+  Array.from(VIDEO_EXTS)
+    .map((e) => `.${e}`)
+    .join(',');
 
 /** Any uploaded/local audio file above 15 minutes (900s) is automatically leveled as an audiobook. */
 export const AUDIOBOOK_MIN_DURATION_SEC = 15 * 60;
@@ -232,8 +377,9 @@ const MAX_IN_MEMORY_MATERIALIZE_BYTES = 128 * 1024 * 1024;
  */
 export async function materializeFileBlob(file: File, fallbackMime?: string): Promise<Blob> {
   const mime = file.type || fallbackMime || 'application/octet-stream';
+  const ext = getExtension(file.name);
   const isLargeVideo =
-    (mime.startsWith('video/') || /\.(mp4|webm|mkv|mov|m4v|avi)$/i.test(file.name)) &&
+    (mime.startsWith('video/') || VIDEO_EXTS.has(ext)) &&
     file.size > 32 * 1024 * 1024;
   if (file.size > MAX_IN_MEMORY_MATERIALIZE_BYTES || isLargeVideo) {
     return file;

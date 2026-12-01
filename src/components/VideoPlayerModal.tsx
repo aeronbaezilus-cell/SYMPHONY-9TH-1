@@ -52,6 +52,13 @@ import {
   SubtitleCue,
 } from '../lib/subtitles';
 import { SteadyScrubber } from './SteadyScrubber';
+import {
+  abortActiveUniversalVideoJob,
+  prepareUniversalVideoPlayback,
+  shouldPreferUniversalDecodeFirst,
+  UNIVERSAL_CODEC_FAMILIES,
+  UniversalProgressUpdate,
+} from '../lib/universalVideoEngine';
 
 interface VideoPlayerModalProps {
   entry: DeviceFileEntry | null;
@@ -127,7 +134,18 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
   const [videoDims, setVideoDims] = useState<{ w: number; h: number }>({ w: 0, h: 0 });
   const [hwAccelStatus, setHwAccelStatus] = useState<HardwareAccelerationStatus | null>(null);
   const [mediaControllerStatus, setMediaControllerStatus] = useState<NativeMediaControllerStatus | null>(null);
+  const [transcodeProgress, setTranscodeProgress] = useState<UniversalProgressUpdate | null>(null);
+  const [activeCodecInfo, setActiveCodecInfo] = useState<{
+    label: string;
+    raw: string;
+    pipeline: 'HW' | 'HW+' | 'SW-Remux' | 'SW-FFmpeg';
+  } | null>(null);
   const lastTimeUpdateRef = useRef(0);
+  const decoderModeRef = useRef<DecoderMode>('HW');
+  const universalAbortRef = useRef<AbortController | null>(null);
+  const universalFallbackAttemptRef = useRef<'none' | 'remux-or-auto' | 'force-transcode'>('none');
+  const nativeBlobUrlRef = useRef<string | null>(null);
+  const universalBlobUrlRef = useRef<string | null>(null);
 
   // Sheets / Modals inside player
   const [activeSheet, setActiveSheet] = useState<
@@ -228,47 +246,178 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
     };
   }, [scheduleHudAutoHide]);
 
-  // Stream local/native 4K videos directly without loading gigabytes into JS Blob RAM
   useEffect(() => {
-    let active = true;
-    let objUrl: string | null = null;
-    if (!entry) {
-      setVideoUrl(null);
+    decoderModeRef.current = decoderMode;
+  }, [decoderMode]);
+
+  const startNativeDirectStream = useCallback(async (targetEntry: DeviceFileEntry, isCancelled: () => boolean) => {
+    if (nativeBlobUrlRef.current) {
+      URL.revokeObjectURL(nativeBlobUrlRef.current);
+      nativeBlobUrlRef.current = null;
+    }
+    if (targetEntry.nativeUrl) {
+      setVideoUrl(targetEntry.nativeUrl);
       return;
     }
+    if (targetEntry.file) {
+      const objUrl = URL.createObjectURL(targetEntry.file);
+      nativeBlobUrlRef.current = objUrl;
+      setVideoUrl(objUrl);
+      return;
+    }
+    const file = await resolveEntryFile(targetEntry);
+    if (isCancelled()) return;
+    if (!file) {
+      setPlaybackError('Unable to read video file from storage');
+      return;
+    }
+    const objUrl = URL.createObjectURL(file);
+    nativeBlobUrlRef.current = objUrl;
+    setVideoUrl(objUrl);
+  }, []);
+
+  const runUniversalDecode = useCallback(
+    async (
+      targetEntry: DeviceFileEntry,
+      opts?: { forceTranscode?: boolean; reasonToast?: string }
+    ) => {
+      if (universalAbortRef.current) {
+        universalAbortRef.current.abort();
+      }
+      const ac = new AbortController();
+      universalAbortRef.current = ac;
+
+      setPlaybackError(null);
+      setIsBuffering(false);
+      setTranscodeProgress({
+        stage: 'loading',
+        codecLabel: 'Universal Decoder',
+        progress: 2,
+      });
+
+      try {
+        const res = await prepareUniversalVideoPlayback(targetEntry, {
+          forceTranscode: opts?.forceTranscode,
+          signal: ac.signal,
+          onProgress: (u) => {
+            if (!ac.signal.aborted) {
+              setTranscodeProgress(u);
+            }
+          },
+        });
+        if (ac.signal.aborted) return;
+
+        const nextUrl = URL.createObjectURL(res.blob);
+        if (universalBlobUrlRef.current) {
+          URL.revokeObjectURL(universalBlobUrlRef.current);
+        }
+        universalBlobUrlRef.current = nextUrl;
+
+        if (res.width > 0 && res.height > 0) {
+          setVideoDims({ w: res.width, h: res.height });
+        }
+        if (res.durationSec > 0) {
+          setDuration(res.durationSec);
+        }
+        setActiveCodecInfo({
+          label: res.codecLabel,
+          raw: res.codecRaw,
+          pipeline: res.mode === 'remux' ? 'SW-Remux' : 'SW-FFmpeg',
+        });
+        setTranscodeProgress(null);
+        setVideoUrl(nextUrl);
+        setIsPlaying(true);
+
+        if (opts?.reasonToast) {
+          showPlayerToast(opts.reasonToast);
+        } else {
+          showPlayerToast(
+            `${res.codecLabel} · ${res.mode === 'remux' ? 'Fast Remux' : 'Software Decoded'}`
+          );
+        }
+      } catch (err) {
+        if ((err as DOMException)?.name === 'AbortError' || ac.signal.aborted) return;
+        setTranscodeProgress(null);
+        setIsBuffering(false);
+        setIsPlaying(false);
+        setHudVisible(true);
+        setPlaybackError(
+          err instanceof Error
+            ? err.message
+            : 'This video format or audio codec could not be decoded.'
+        );
+      }
+    },
+    [showPlayerToast]
+  );
+
+  // Stream local/native 4K videos directly when hardware-compatible, or auto-route legacy codecs via Universal Engine
+  useEffect(() => {
+    let cancelled = false;
+    if (universalAbortRef.current) {
+      universalAbortRef.current.abort();
+      universalAbortRef.current = null;
+    }
+    if (nativeBlobUrlRef.current) {
+      URL.revokeObjectURL(nativeBlobUrlRef.current);
+      nativeBlobUrlRef.current = null;
+    }
+    if (universalBlobUrlRef.current) {
+      URL.revokeObjectURL(universalBlobUrlRef.current);
+      universalBlobUrlRef.current = null;
+    }
+
+    if (!entry) {
+      abortActiveUniversalVideoJob();
+      setVideoUrl(null);
+      setTranscodeProgress(null);
+      setActiveCodecInfo(null);
+      return;
+    }
+
     setCurrentTime(0);
-    setDuration(0);
+    setDuration(entry.durationSec || 0);
     setIsPlaying(true);
     setActiveSheet(null);
     setSubtitleDelaySec(0);
     setIsBuffering(false);
     setPlaybackError(null);
+    setTranscodeProgress(null);
+    setActiveCodecInfo(null);
+    setVideoUrl(null);
     setVideoDims({
       w: entry.videoWidth || 0,
       h: entry.videoHeight || 0,
     });
 
-    if (entry.nativeUrl) {
-      setVideoUrl(entry.nativeUrl);
-    } else if (entry.file) {
-      objUrl = URL.createObjectURL(entry.file);
-      setVideoUrl(objUrl);
-    } else {
-      void resolveEntryFile(entry).then((file) => {
-        if (!active) return;
-        if (!file) {
-          setPlaybackError('Unable to read video file from storage');
-          return;
-        }
-        objUrl = URL.createObjectURL(file);
-        setVideoUrl(objUrl);
+    if (decoderModeRef.current === 'SW' || shouldPreferUniversalDecodeFirst(entry)) {
+      universalFallbackAttemptRef.current =
+        decoderModeRef.current === 'SW' ? 'force-transcode' : 'remux-or-auto';
+      void runUniversalDecode(entry, {
+        forceTranscode: decoderModeRef.current === 'SW',
       });
+    } else {
+      universalFallbackAttemptRef.current = 'none';
+      void startNativeDirectStream(entry, () => cancelled);
     }
+
     return () => {
-      active = false;
-      if (objUrl) URL.revokeObjectURL(objUrl);
+      cancelled = true;
+      if (universalAbortRef.current) {
+        universalAbortRef.current.abort();
+        universalAbortRef.current = null;
+      }
+      abortActiveUniversalVideoJob();
+      if (nativeBlobUrlRef.current) {
+        URL.revokeObjectURL(nativeBlobUrlRef.current);
+        nativeBlobUrlRef.current = null;
+      }
+      if (universalBlobUrlRef.current) {
+        URL.revokeObjectURL(universalBlobUrlRef.current);
+        universalBlobUrlRef.current = null;
+      }
     };
-  }, [entry]);
+  }, [entry, runUniversalDecode, startNativeDirectStream]);
 
   // Request hardware acceleration for video surfaces and configure native media controller
   // to prioritize high-resolution hardware-backed decoders (HEVC / VP9 / AV1 / H.264)
@@ -542,20 +691,46 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
     onSelectVideo(videoPlaylist[nextIdx]);
   }, [onSelectVideo, videoPlaylist, currentVideoIndex, seekBy]);
 
+  const applyDecoderModeChange = useCallback(
+    (next: DecoderMode) => {
+      setDecoderMode(next);
+      if (next === 'HW+') {
+        if (audioBoost === 1) setAudioBoost(1.35);
+        showPlayerToast('HW+ Decoder (Hardware + Audio Boost)');
+      } else if (next === 'SW') {
+        setAudioBoost(1);
+        showPlayerToast('SW Universal FFmpeg Decoder');
+        if (entry && universalFallbackAttemptRef.current !== 'force-transcode') {
+          universalFallbackAttemptRef.current = 'force-transcode';
+          void runUniversalDecode(entry, { forceTranscode: true });
+        }
+      } else {
+        setAudioBoost(1);
+        showPlayerToast('HW Decoder (Hardware Acceleration)');
+        if (
+          entry &&
+          !shouldPreferUniversalDecodeFirst(entry) &&
+          universalFallbackAttemptRef.current !== 'none'
+        ) {
+          if (universalAbortRef.current) {
+            universalAbortRef.current.abort();
+            universalAbortRef.current = null;
+          }
+          abortActiveUniversalVideoJob();
+          universalFallbackAttemptRef.current = 'none';
+          setTranscodeProgress(null);
+          setActiveCodecInfo(null);
+          void startNativeDirectStream(entry, () => false);
+        }
+      }
+    },
+    [audioBoost, entry, runUniversalDecode, showPlayerToast, startNativeDirectStream]
+  );
+
   const handleCycleDecoder = () => {
     const next: DecoderMode =
       decoderMode === 'HW' ? 'HW+' : decoderMode === 'HW+' ? 'SW' : 'HW';
-    setDecoderMode(next);
-    if (next === 'HW+') {
-      if (audioBoost === 1) setAudioBoost(1.35);
-      showPlayerToast('HW+ Decoder (Hardware + Audio Boost)');
-    } else if (next === 'SW') {
-      setAudioBoost(1);
-      showPlayerToast('SW Decoder (Software Compatibility Mode)');
-    } else {
-      setAudioBoost(1);
-      showPlayerToast('HW Decoder (Hardware Acceleration)');
-    }
+    applyDecoderModeChange(next);
   };
 
   const handleCycleAspect = () => {
@@ -996,6 +1171,23 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
             }}
             onPause={() => setIsPlaying(false)}
             onError={() => {
+              if (!entry) return;
+              if (universalFallbackAttemptRef.current === 'none') {
+                universalFallbackAttemptRef.current = 'remux-or-auto';
+                void runUniversalDecode(entry, {
+                  forceTranscode: false,
+                  reasonToast: 'Switched to Universal Codec Engine',
+                });
+                return;
+              }
+              if (universalFallbackAttemptRef.current === 'remux-or-auto') {
+                universalFallbackAttemptRef.current = 'force-transcode';
+                void runUniversalDecode(entry, {
+                  forceTranscode: true,
+                  reasonToast: 'Software decoded for compatibility',
+                });
+                return;
+              }
               setIsBuffering(false);
               setIsPlaying(false);
               setHudVisible(true);
@@ -1015,12 +1207,59 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
             }}
             className={videoAspectClass}
           />
-        ) : (
+        ) : transcodeProgress ? null : (
           <p className="font-mono text-xs text-zinc-400">Loading video...</p>
         )}
 
+        {/* Universal Software / Remux Decoder Progress Overlay */}
+        {transcodeProgress && !playbackError && (
+          <div
+            data-hud-interactive="true"
+            className="absolute inset-0 z-30 flex items-center justify-center bg-black/80 p-6 backdrop-blur-sm"
+          >
+            <div className="w-full max-w-xs space-y-3.5 rounded-2xl border border-zinc-800 bg-[#141418] p-5 text-center shadow-2xl">
+              <div className="mx-auto flex h-10 w-10 items-center justify-center rounded-full bg-sky-500/15">
+                <Loader2 className="h-5 w-5 animate-spin text-sky-400" />
+              </div>
+              <div className="space-y-1">
+                <p className="text-sm font-semibold text-white">
+                  {transcodeProgress.stage === 'loading'
+                    ? 'Starting Universal Decoder'
+                    : transcodeProgress.stage === 'probing'
+                      ? 'Detecting Video Codec'
+                      : transcodeProgress.stage === 'remuxing'
+                        ? `Remuxing ${transcodeProgress.codecLabel}`
+                        : `Decoding ${transcodeProgress.codecLabel}`}
+                </p>
+                <p className="font-mono text-[11px] text-zinc-400">
+                  {transcodeProgress.progress > 0 ? `${transcodeProgress.progress}%` : 'Preparing...'}
+                </p>
+              </div>
+              <div className="h-1.5 w-full overflow-hidden rounded-full bg-zinc-800">
+                <div
+                  className="h-full rounded-full transition-all duration-200"
+                  style={{
+                    width: `${Math.min(100, Math.max(4, transcodeProgress.progress))}%`,
+                    backgroundColor: accentColor,
+                  }}
+                />
+              </div>
+              {entry.nativePath && (
+                <button
+                  type="button"
+                  onClick={() => void openNativeVideoExternal(entry.nativePath!)}
+                  className="flex min-h-[38px] w-full items-center justify-center gap-1.5 rounded-xl border border-zinc-700 bg-zinc-900 px-3 text-xs font-medium text-zinc-200 hover:bg-zinc-800"
+                >
+                  <ExternalLink className="h-3.5 w-3.5" />
+                  <span>Open in System Player</span>
+                </button>
+              )}
+            </div>
+          </div>
+        )}
+
         {/* Buffering Spinner for High-Bitrate 4K Streams */}
-        {isBuffering && !playbackError && (
+        {isBuffering && !transcodeProgress && !playbackError && (
           <div className="pointer-events-none absolute inset-0 z-25 flex items-center justify-center">
             <div className="flex items-center gap-2 rounded-full border border-white/15 bg-black/70 px-4 py-2 text-xs font-medium text-white backdrop-blur-md">
               <Loader2 className="h-4 w-4 animate-spin text-sky-400" />
@@ -1052,17 +1291,12 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
                 <button
                   type="button"
                   onClick={() => {
-                    setPlaybackError(null);
-                    setIsBuffering(true);
-                    const v = videoRef.current;
-                    if (v) {
-                      v.load();
-                      void v.play().catch(() => {});
-                    }
+                    universalFallbackAttemptRef.current = 'force-transcode';
+                    void runUniversalDecode(entry, { forceTranscode: true });
                   }}
                   className="flex min-h-[42px] w-full items-center justify-center rounded-xl border border-zinc-700 bg-zinc-900 px-4 text-xs font-semibold text-zinc-100 hover:bg-zinc-800"
                 >
-                  Retry Playback
+                  Retry Universal Software Decode
                 </button>
               </div>
             </div>
@@ -1207,16 +1441,22 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
                   <p className="truncate text-sm font-semibold tracking-tight text-white sm:text-base">
                     {displayTitle}
                   </p>
-                  {videoDims.w > 0 && videoDims.h > 0 && (
+                  {(videoDims.w > 0 && videoDims.h > 0) || activeCodecInfo ? (
                     <span className="shrink-0 rounded-md border border-white/20 bg-black/50 px-1.5 py-0.5 font-mono text-[10px] font-bold text-sky-300">
-                      {Math.max(videoDims.w, videoDims.h) >= 3800 || Math.min(videoDims.w, videoDims.h) >= 2100
-                        ? '4K'
-                        : Math.max(videoDims.w, videoDims.h) >= 2500
-                          ? '2K'
-                          : `${Math.min(videoDims.w, videoDims.h)}p`}
-                      {hwAccelStatus?.hardwareAccelerated && decoderMode !== 'SW' ? ' · HW' : ''}
+                      {videoDims.w > 0 && videoDims.h > 0
+                        ? Math.max(videoDims.w, videoDims.h) >= 3800 || Math.min(videoDims.w, videoDims.h) >= 2100
+                          ? '4K'
+                          : Math.max(videoDims.w, videoDims.h) >= 2500
+                            ? '2K'
+                            : `${Math.min(videoDims.w, videoDims.h)}p`
+                        : 'VIDEO'}
+                      {activeCodecInfo
+                        ? ` · ${activeCodecInfo.label.split(' ')[0]}`
+                        : hwAccelStatus?.hardwareAccelerated && decoderMode !== 'SW'
+                          ? ' · HW'
+                          : ''}
                     </span>
-                  )}
+                  ) : null}
                 </div>
 
                 <div className="flex shrink-0 items-center gap-1 sm:gap-2">
@@ -1826,11 +2066,7 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
                     <button
                       key={mode}
                       type="button"
-                      onClick={() => {
-                        setDecoderMode(mode);
-                        if (mode === 'HW+' && audioBoost === 1) setAudioBoost(1.35);
-                        if (mode === 'SW') setAudioBoost(1);
-                      }}
+                      onClick={() => applyDecoderModeChange(mode)}
                       className={`min-h-[42px] rounded-xl border font-mono text-xs font-bold ${
                         decoderMode === mode
                           ? 'border-sky-500/60 bg-sky-500/20 text-sky-200'
@@ -1864,7 +2100,7 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
           >
             <div
               onClick={(e) => e.stopPropagation()}
-              className="w-full max-w-sm space-y-1.5 rounded-t-3xl border border-zinc-800 bg-[#141418] p-4 text-zinc-100 sm:rounded-2xl"
+              className="steady-scroll max-h-[85dvh] w-full max-w-sm space-y-1.5 overflow-y-auto rounded-t-3xl border border-zinc-800 bg-[#141418] p-4 text-zinc-100 sm:rounded-2xl"
             >
               <div className="mb-2 flex items-center justify-between border-b border-zinc-800 pb-2.5 px-1">
                 <p className="truncate text-sm font-semibold text-white">{displayTitle}</p>
@@ -1989,7 +2225,7 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
           >
             <div
               onClick={(e) => e.stopPropagation()}
-              className="w-full max-w-sm space-y-3 rounded-t-3xl border border-zinc-800 bg-[#141418] p-5 text-zinc-100 sm:rounded-2xl"
+              className="steady-scroll max-h-[85dvh] w-full max-w-sm space-y-3 overflow-y-auto rounded-t-3xl border border-zinc-800 bg-[#141418] p-5 text-zinc-100 sm:rounded-2xl"
             >
               <div className="flex items-center justify-between border-b border-zinc-800 pb-2.5">
                 <h3 className="font-display text-base font-semibold text-white">File Info</h3>
@@ -2034,13 +2270,21 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
                         : 'text-zinc-200'
                     }`}
                   >
-                    {decoderMode === 'SW'
-                      ? 'Software Compatibility'
+                    {decoderMode === 'SW' || activeCodecInfo
+                      ? activeCodecInfo?.pipeline === 'SW-Remux'
+                        ? 'Universal Remux Engine'
+                        : 'Universal Software Decoder (FFmpeg)'
                       : hwAccelStatus?.hardwareAccelerated
                         ? 'Hardware Accelerated'
                         : 'Standard Compositing'}
                   </span>
                 </p>
+                {activeCodecInfo && (
+                  <p className="text-zinc-400">
+                    Active Video Codec:{' '}
+                    <span className="font-mono text-sky-300">{activeCodecInfo.label}</span>
+                  </p>
+                )}
                 <p className="text-zinc-400">
                   Media Controller:{' '}
                   <span className="font-mono text-sky-300">
@@ -2057,6 +2301,19 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
                     </span>
                   </p>
                 )}
+                <div className="mt-3 space-y-2 border-t border-zinc-800 pt-3">
+                  <p className="font-mono text-[10px] uppercase tracking-wider text-zinc-400">
+                    Supported Video Codecs
+                  </p>
+                  {UNIVERSAL_CODEC_FAMILIES.map((group) => (
+                    <div key={group.title} className="space-y-0.5">
+                      <p className="text-[11px] font-semibold text-zinc-200">{group.title}</p>
+                      <p className="text-[11px] leading-relaxed text-zinc-400">
+                        {group.codecs.join(', ')}
+                      </p>
+                    </div>
+                  ))}
+                </div>
               </div>
             </div>
           </div>

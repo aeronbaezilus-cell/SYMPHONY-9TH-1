@@ -59,6 +59,7 @@ export interface TrackMetadata {
   videoHeight?: number;
   importedAt?: number;
   isAudiobook?: boolean;
+  lyrics?: string;
 }
 
 export type SmartPlaylistGroupBy = 'artist' | 'album' | 'genre' | 'recent-added';

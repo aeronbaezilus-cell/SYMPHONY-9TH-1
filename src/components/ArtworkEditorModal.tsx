@@ -1,8 +1,14 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { Check, Download, ImagePlus, Music, Trash2, X } from 'lucide-react';
+import { Check, Download, FileText, ImagePlus, Music, Trash2, Upload, X } from 'lucide-react';
 import { DeviceFileEntry, TrackMetadata } from '../types';
-import { buildUpdatedMp3Buffer } from '../lib/id3';
-import { resolveEntryFile, writeBytesToFileHandle } from '../lib/fileSystem';
+import { parseAudioFileTags } from '../lib/id3';
+import { resolveEntryFile } from '../lib/fileSystem';
+
+export interface ArtworkSaveResult {
+  wroteToStorage?: boolean;
+  exportedCopy?: boolean;
+  storageLocation?: string;
+}
 
 interface ArtworkEditorModalProps {
   open: boolean;
@@ -18,54 +24,27 @@ interface ArtworkEditorModalProps {
       album: string;
       genre?: string;
       year?: number;
+      lyrics?: string;
       coverBlob?: Blob | null;
+      exportCopy?: boolean;
     }
-  ) => Promise<void>;
+  ) => Promise<ArtworkSaveResult | void>;
 }
 
-async function normalizeCoverToSquareJpeg(
-  blob: Blob,
-  maxSize = 800
-): Promise<{ blob: Blob; bytes: Uint8Array; mime: string }> {
-  // Preserve GIF or small PNG/JPEG if <= 1.2MB and already standard, otherwise square-fit JPEG
-  if (blob.type === 'image/gif' && blob.size <= 3 * 1024 * 1024) {
-    return {
-      blob,
-      bytes: new Uint8Array(await blob.arrayBuffer()),
-      mime: 'image/gif',
-    };
-  }
-  const url = URL.createObjectURL(blob);
-  try {
-    const img = await new Promise<HTMLImageElement>((resolve, reject) => {
-      const i = new Image();
-      i.onload = () => resolve(i);
-      i.onerror = reject;
-      i.src = url;
-    });
-    const size = Math.min(maxSize, Math.max(img.width, img.height, 400));
-    const canvas = document.createElement('canvas');
-    canvas.width = size;
-    canvas.height = size;
-    const ctx = canvas.getContext('2d');
-    if (!ctx) {
-      const buf = new Uint8Array(await blob.arrayBuffer());
-      return { blob, bytes: buf, mime: blob.type || 'image/jpeg' };
-    }
-    // Center crop to square
-    const minSide = Math.min(img.width, img.height);
-    const sx = (img.width - minSide) / 2;
-    const sy = (img.height - minSide) / 2;
-    ctx.drawImage(img, sx, sy, minSide, minSide, 0, 0, size, size);
-    const outBlob = await new Promise<Blob>((resolve) =>
-      canvas.toBlob((b) => resolve(b || blob), 'image/jpeg', 0.9)
-    );
-    const bytes = new Uint8Array(await outBlob.arrayBuffer());
-    return { blob: outBlob, bytes, mime: 'image/jpeg' };
-  } finally {
-    URL.revokeObjectURL(url);
-  }
-}
+const TAGGABLE_EXPORT_EXTS = new Set([
+  'mp3',
+  'flac',
+  'fla',
+  'wav',
+  'm4a',
+  'm4b',
+  'mp4',
+  'alac',
+  'ogg',
+  'oga',
+  'opus',
+  'wma',
+]);
 
 export const ArtworkEditorModal: React.FC<ArtworkEditorModalProps> = ({
   open,
@@ -76,11 +55,13 @@ export const ArtworkEditorModal: React.FC<ArtworkEditorModalProps> = ({
   onSaveMetadata,
 }) => {
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const lyricsFileInputRef = useRef<HTMLInputElement>(null);
   const [title, setTitle] = useState('');
   const [artist, setArtist] = useState('');
   const [album, setAlbum] = useState('');
   const [genre, setGenre] = useState('');
   const [yearInput, setYearInput] = useState('');
+  const [lyricsInput, setLyricsInput] = useState('');
   const [previewUrl, setPreviewUrl] = useState<string | undefined>(undefined);
   const [pendingBlob, setPendingBlob] = useState<Blob | null | undefined>(undefined);
   const [saving, setSaving] = useState(false);
@@ -88,17 +69,32 @@ export const ArtworkEditorModal: React.FC<ArtworkEditorModalProps> = ({
   const [showDeviceGallery, setShowDeviceGallery] = useState(false);
 
   useEffect(() => {
+    let active = true;
     if (open && entry && trackMeta) {
       setTitle(trackMeta.title || entry.name.replace(/\.[^.]+$/, ''));
       setArtist(trackMeta.artist === '<unknown>' ? '' : trackMeta.artist || '');
       setAlbum(trackMeta.album || entry.folderPath.split('/').pop() || '');
       setGenre(trackMeta.genre || '');
       setYearInput(trackMeta.year ? String(trackMeta.year) : '');
+      const initialLyrics = trackMeta.lyrics || '';
+      setLyricsInput(initialLyrics);
       setPreviewUrl(trackMeta.coverUrl);
       setPendingBlob(undefined);
       setStatusMessage(null);
       setShowDeviceGallery(false);
+
+      if (!initialLyrics) {
+        void resolveEntryFile(entry).then(async (file) => {
+          if (!active || !file) return;
+          const parsed = await parseAudioFileTags(file).catch(() => null);
+          if (!active || !parsed?.lyrics) return;
+          setLyricsInput((prev) => (prev ? prev : parsed.lyrics || ''));
+        });
+      }
     }
+    return () => {
+      active = false;
+    };
   }, [open, entry, trackMeta]);
 
   useEffect(() => {
@@ -111,7 +107,8 @@ export const ArtworkEditorModal: React.FC<ArtworkEditorModalProps> = ({
 
   if (!open || !entry || !trackMeta) return null;
 
-  const isMp3 = entry.extension === 'mp3';
+  const canExportTaggedCopy = TAGGABLE_EXPORT_EXTS.has(entry.extension.toLowerCase());
+  const hasDirectStorageAccess = Boolean(entry.nativePath || entry.handle);
 
   const handleSelectLocalImage = (file: File) => {
     const url = URL.createObjectURL(file);
@@ -126,28 +123,20 @@ export const ArtworkEditorModal: React.FC<ArtworkEditorModalProps> = ({
     if (f) handleSelectLocalImage(f);
   };
 
+  const handleImportLyricsFile = async (file: File) => {
+    try {
+      const text = await file.text();
+      setLyricsInput(text.replace(/^\uFEFF/, '').trim());
+      setStatusMessage(`Loaded lyrics from ${file.name}`);
+    } catch {
+      setStatusMessage('Could not read lyrics file.');
+    }
+  };
+
   const handleSave = async (alsoExportFile = false) => {
     setSaving(true);
     setStatusMessage(null);
     try {
-      let finalBlob: Blob | null | undefined = pendingBlob;
-      let coverBytes: Uint8Array | undefined;
-      let coverMime: string | undefined;
-
-      if (pendingBlob instanceof Blob) {
-        // Keep exact original full-resolution artwork in the app library (no square crop or recompression)
-        finalBlob = pendingBlob;
-        const standardMime = /^image\/(jpeg|jpg|png|gif|webp|bmp)$/i.test(pendingBlob.type || '');
-        if (pendingBlob.size <= 6 * 1024 * 1024 && standardMime) {
-          coverBytes = new Uint8Array(await pendingBlob.arrayBuffer());
-          coverMime = pendingBlob.type === 'image/jpg' ? 'image/jpeg' : pendingBlob.type;
-        } else {
-          const normalized = await normalizeCoverToSquareJpeg(pendingBlob, 2048);
-          coverBytes = normalized.bytes;
-          coverMime = normalized.mime;
-        }
-      }
-
       const trimmedYear = yearInput.trim();
       const parsedYearNum = trimmedYear ? Number(trimmedYear) : NaN;
       const validYear =
@@ -155,54 +144,27 @@ export const ArtworkEditorModal: React.FC<ArtworkEditorModalProps> = ({
           ? parsedYearNum
           : undefined;
 
-      await onSaveMetadata(entry.id, {
+      const res = await onSaveMetadata(entry.id, {
         title: title.trim() || entry.name.replace(/\.[^.]+$/, ''),
         artist: artist.trim() || '<unknown>',
         album: album.trim(),
         genre: genre.trim(),
         year: validYear,
-        coverBlob: finalBlob,
+        lyrics: lyricsInput.trim(),
+        coverBlob: pendingBlob,
+        exportCopy: alsoExportFile,
       });
 
-      let wroteToDisk = false;
-      if (isMp3 && (coverBytes || title || artist || album || genre || validYear)) {
-        const sourceFile = await resolveEntryFile(entry);
-        if (sourceFile) {
-          const origBuf = await sourceFile.arrayBuffer();
-          const updatedBytes = buildUpdatedMp3Buffer(origBuf, {
-            title: title.trim() || undefined,
-            artist: artist.trim() || undefined,
-            album: album.trim() || undefined,
-            genre: genre.trim() || undefined,
-            year: validYear,
-            coverBytes,
-            coverMime,
-          });
-
-          if (entry.handle) {
-            wroteToDisk = await writeBytesToFileHandle(entry.handle, updatedBytes);
-          }
-
-          if (alsoExportFile || (!wroteToDisk && alsoExportFile)) {
-            const copy = new Uint8Array(updatedBytes.byteLength);
-            copy.set(updatedBytes);
-            const outBlob = new Blob([copy.buffer], { type: 'audio/mpeg' });
-            const dlUrl = URL.createObjectURL(outBlob);
-            const a = document.createElement('a');
-            a.href = dlUrl;
-            a.download = entry.name;
-            a.click();
-            setTimeout(() => URL.revokeObjectURL(dlUrl), 1500);
-          }
-        }
-      }
-
-      if (wroteToDisk) {
-        setStatusMessage('Saved artwork & tags directly into the MP3 file on your device.');
-      } else if (alsoExportFile && isMp3) {
-        setStatusMessage('Saved in app library and exported modified MP3 with embedded art.');
+      if (res?.wroteToStorage) {
+        setStatusMessage(
+          res.storageLocation
+            ? `Saved artwork, tags & lyrics to ${res.storageLocation} (song date preserved).`
+            : 'Saved artwork, tags & lyrics directly to internal storage (song date preserved).'
+        );
+      } else if (res?.exportedCopy) {
+        setStatusMessage('Saved in library and exported updated audio file (song date preserved).');
       } else {
-        setStatusMessage('Artwork & tags updated in your local library.');
+        setStatusMessage('Artwork, tags & lyrics updated in your library (song date preserved).');
       }
 
       setTimeout(() => {
@@ -398,6 +360,53 @@ export const ArtworkEditorModal: React.FC<ArtworkEditorModalProps> = ({
                 />
               </div>
             </div>
+
+            {/* Lyrics Field */}
+            <div>
+              <div className="mb-1.5 flex items-center justify-between gap-2">
+                <label className="flex items-center gap-1.5 text-xs font-medium text-zinc-400">
+                  <FileText className="h-3.5 w-3.5 text-amber-400" />
+                  <span>Lyrics (plain text or synced .lrc)</span>
+                </label>
+                <div className="flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => lyricsFileInputRef.current?.click()}
+                    className="flex items-center gap-1 rounded-lg border border-zinc-700 bg-zinc-900 px-2.5 py-1 text-[11px] font-medium text-zinc-200 hover:bg-zinc-800"
+                  >
+                    <Upload className="h-3 w-3" />
+                    <span>Import .lrc / .txt</span>
+                  </button>
+                  {lyricsInput.trim().length > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => setLyricsInput('')}
+                      className="rounded-lg border border-zinc-800 px-2 py-1 text-[11px] font-medium text-zinc-400 hover:border-red-500/40 hover:text-red-400"
+                    >
+                      Clear
+                    </button>
+                  )}
+                </div>
+                <input
+                  ref={lyricsFileInputRef}
+                  type="file"
+                  accept=".lrc,.txt,text/plain"
+                  className="hidden"
+                  onChange={(e) => {
+                    const file = e.target.files?.[0];
+                    if (file) void handleImportLyricsFile(file);
+                    e.target.value = '';
+                  }}
+                />
+              </div>
+              <textarea
+                rows={4}
+                value={lyricsInput}
+                onChange={(e) => setLyricsInput(e.target.value)}
+                className="steady-scroll w-full rounded-xl border border-zinc-800 bg-zinc-900 px-3.5 py-2.5 text-xs leading-relaxed text-zinc-100 focus:border-violet-500 focus:outline-none"
+                placeholder="Paste song lyrics or timestamped .lrc lines (e.g. [00:15.20] First line)..."
+              />
+            </div>
           </div>
 
           {statusMessage && (
@@ -414,19 +423,25 @@ export const ArtworkEditorModal: React.FC<ArtworkEditorModalProps> = ({
               className="flex min-h-[48px] flex-1 items-center justify-center gap-2 rounded-xl bg-violet-600 px-4 text-sm font-semibold text-white hover:bg-violet-500 disabled:opacity-50"
             >
               <Check className="h-4 w-4" />
-              <span>{saving ? 'Saving...' : entry.handle && isMp3 ? 'Save Directly to Phone File' : 'Save Artwork & Tags'}</span>
+              <span>
+                {saving
+                  ? 'Saving...'
+                  : hasDirectStorageAccess
+                    ? 'Save to Device Storage (Keep Date)'
+                    : 'Save Artwork, Tags & Lyrics'}
+              </span>
             </button>
 
-            {isMp3 && !entry.handle && (
+            {canExportTaggedCopy && !hasDirectStorageAccess && (
               <button
                 type="button"
                 disabled={saving}
                 onClick={() => void handleSave(true)}
                 className="flex min-h-[48px] items-center justify-center gap-2 rounded-xl border border-zinc-700 bg-zinc-900 px-4 text-sm font-medium text-zinc-200 hover:bg-zinc-800 disabled:opacity-50"
-                title="Download MP3 with updated embedded cover art"
+                title="Download audio file with updated embedded cover art, tags & lyrics"
               >
                 <Download className="h-4 w-4" />
-                <span>Export .MP3</span>
+                <span>Export .{entry.extension.toUpperCase()}</span>
               </button>
             )}
           </div>

@@ -8,13 +8,32 @@
  * - WAV (RIFF id3 / ID3 chunk + LIST INFO)
  */
 
+import { FFFSType } from '@ffmpeg/ffmpeg';
+import {
+  enqueueSharedFFmpegJob,
+  getSharedLoadedFFmpeg,
+} from './ffmpegShared';
+
 export interface ParsedAudioTags {
   title?: string;
   artist?: string;
   album?: string;
   genre?: string;
   year?: number;
+  lyrics?: string;
   coverBlob?: Blob;
+}
+
+export interface AudioTagWriteUpdates {
+  title?: string;
+  artist?: string;
+  album?: string;
+  genre?: string;
+  year?: number;
+  lyrics?: string;
+  coverBytes?: Uint8Array;
+  coverMime?: string;
+  removeCover?: boolean;
 }
 
 const ID3V1_GENRES: string[] = [
@@ -275,6 +294,15 @@ function parseId3v2(rawBytes: Uint8Array): ParsedAudioTags {
       } else if ((frameId === 'TYE' || frameId === 'TOR') && data.length > 1) {
         const y = parseYearValue(decodeTextBytes(data.subarray(1), data[0]));
         if (y && (frameId === 'TYE' || !result.year)) result.year = y;
+      } else if (frameId === 'ULT' && data.length > 5 && !result.lyrics) {
+        const encoding = data[0];
+        const descEnd = findNullTerminator(data, 4, encoding);
+        const step = encoding === 1 || encoding === 2 ? 2 : 1;
+        const txtStart = Math.min(data.length, descEnd + step);
+        if (txtStart < data.length) {
+          const val = decodeTextBytes(data.subarray(txtStart), encoding);
+          if (val) result.lyrics = val;
+        }
       } else if (frameId === 'PIC' && data.length > 6 && !hasFrontCover) {
         const encoding = data[0];
         const imgFormat = String.fromCharCode(data[1], data[2], data[3]).toLowerCase();
@@ -376,6 +404,55 @@ function parseId3v2(rawBytes: Uint8Array): ParsedAudioTags {
       if (y && (frameId === 'TYER' || frameId === 'TDRC' || !result.year)) {
         result.year = y;
       }
+    } else if (frameId === 'USLT' && data.length > 5 && !result.lyrics) {
+      const encoding = data[0];
+      const descEnd = findNullTerminator(data, 4, encoding);
+      const step = encoding === 1 || encoding === 2 ? 2 : 1;
+      const txtStart = Math.min(data.length, descEnd + step);
+      if (txtStart < data.length) {
+        const val = decodeTextBytes(data.subarray(txtStart), encoding);
+        if (val) result.lyrics = val;
+      }
+    } else if (frameId === 'SYLT' && data.length > 7 && !result.lyrics) {
+      const encoding = data[0];
+      const tsFormat = data[4];
+      const step = encoding === 1 || encoding === 2 ? 2 : 1;
+      const descEnd = findNullTerminator(data, 6, encoding);
+      let p = Math.min(data.length, descEnd + step);
+      if (tsFormat === 2 && p < data.length) {
+        const lines: string[] = [];
+        let curLine = '';
+        let curTs: number | null = null;
+        while (p < data.length) {
+          const textEnd = findNullTerminator(data, p, encoding);
+          const part = decodeTextBytes(data.subarray(p, textEnd), encoding);
+          p = Math.min(data.length, textEnd + step);
+          if (p + 4 > data.length) break;
+          const ms = readUint32BE(data, p);
+          p += 4;
+          if (curTs === null) curTs = ms;
+          curLine += part;
+          if (part.includes('\n') || part.includes('\r')) {
+            const mins = Math.floor(curTs / 60000);
+            const secs = Math.floor((curTs % 60000) / 1000);
+            const cs = Math.floor((curTs % 1000) / 10);
+            lines.push(
+              `[${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}.${String(cs).padStart(2, '0')}] ${curLine.trim()}`
+            );
+            curLine = '';
+            curTs = null;
+          }
+        }
+        if (curLine.trim() && curTs !== null) {
+          const mins = Math.floor(curTs / 60000);
+          const secs = Math.floor((curTs % 60000) / 1000);
+          const cs = Math.floor((curTs % 1000) / 10);
+          lines.push(
+            `[${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}.${String(cs).padStart(2, '0')}] ${curLine.trim()}`
+          );
+        }
+        if (lines.length > 0) result.lyrics = lines.join('\n');
+      }
     } else if (frameId === 'APIC' && data.length > 4 && !hasFrontCover) {
       const encoding = data[0];
       let mimeEnd = 1;
@@ -447,6 +524,8 @@ function applyVorbisComment(comment: string, result: ParsedAudioTags, hasFrontCo
   } else if (key === 'YEAR' || key === 'DATE' || key === 'ORIGINALDATE') {
     const y = parseYearValue(val);
     if (y && (key === 'YEAR' || !result.year)) result.year = y;
+  } else if ((key === 'LYRICS' || key === 'UNSYNCEDLYRICS' || key === 'SYNCEDLYRICS') && !result.lyrics) {
+    result.lyrics = val;
   } else if (key === 'METADATA_BLOCK_PICTURE' && !hasFrontCoverRef.value) {
     try {
       const bin = atob(val.replace(/\s+/g, ''));
@@ -708,6 +787,9 @@ function parseMp4Ilst(bytes: Uint8Array, start: number, end: number, result: Par
       } else if (tag === '\xa9day') {
         const y = parseYearValue(new TextDecoder('utf-8').decode(item.data));
         if (y) result.year = y;
+      } else if (tag === '\xa9lyr' && !result.lyrics) {
+        const val = new TextDecoder('utf-8').decode(item.data).replace(/\0+$/g, '').trim();
+        if (val) result.lyrics = val;
       } else if (tag === 'covr' && !result.coverBlob) {
         const declaredMime =
           item.typeFlag === 14
@@ -970,9 +1052,7 @@ export async function parseAudioFileTags(file: File): Promise<ParsedAudioTags> {
   }
 }
 
-function buildTextFrame(id: string, value: string): Uint8Array {
-  const idBytes = new TextEncoder().encode(id);
-  const textBytes = new TextEncoder().encode(value);
+function encodeUtf16LeWithBom(value: string): Uint8Array {
   const utf16 = new Uint8Array(2 + value.length * 2);
   utf16[0] = 0xff;
   utf16[1] = 0xfe;
@@ -981,13 +1061,21 @@ function buildTextFrame(id: string, value: string): Uint8Array {
     utf16[2 + i * 2] = code & 0xff;
     utf16[2 + i * 2 + 1] = (code >> 8) & 0xff;
   }
+  return utf16;
+}
 
+function buildTextFrame(id: string, value: string): Uint8Array {
+  const idBytes = new TextEncoder().encode(id);
+  const textBytes = new TextEncoder().encode(value);
   const isAscii = /^[\x20-\x7e]*$/.test(value);
-  const payload = isAscii ? new Uint8Array(1 + textBytes.length) : new Uint8Array(1 + utf16.length);
+  const utf16 = isAscii ? null : encodeUtf16LeWithBom(value);
+  const payload = isAscii
+    ? new Uint8Array(1 + textBytes.length)
+    : new Uint8Array(1 + (utf16 ? utf16.length : 0));
   if (isAscii) {
     payload[0] = 0x00;
     payload.set(textBytes, 1);
-  } else {
+  } else if (utf16) {
     payload[0] = 0x01;
     payload.set(utf16, 1);
   }
@@ -1002,6 +1090,33 @@ function buildTextFrame(id: string, value: string): Uint8Array {
   frame[8] = 0;
   frame[9] = 0;
   frame.set(payload, 10);
+  return frame;
+}
+
+function buildUsltFrame(lyrics: string): Uint8Array {
+  const clean = lyrics.trim();
+  const isAscii = /^[\x20-\x7e\r\n\t]*$/.test(clean);
+  const bodyBytes = isAscii ? new TextEncoder().encode(clean) : encodeUtf16LeWithBom(clean);
+  // USLT payload: encoding (1) + lang ('eng', 3) + empty description null-terminator (1 or 2) + lyrics
+  const descTermLen = isAscii ? 1 : 2;
+  const payloadLen = 1 + 3 + descTermLen + bodyBytes.length;
+  const frame = new Uint8Array(10 + payloadLen);
+  frame.set(new TextEncoder().encode('USLT'), 0);
+  frame[4] = (payloadLen >> 24) & 0xff;
+  frame[5] = (payloadLen >> 16) & 0xff;
+  frame[6] = (payloadLen >> 8) & 0xff;
+  frame[7] = payloadLen & 0xff;
+  frame[8] = 0;
+  frame[9] = 0;
+
+  let p = 10;
+  frame[p++] = isAscii ? 0x00 : 0x01;
+  frame[p++] = 0x65; // 'e'
+  frame[p++] = 0x6e; // 'n'
+  frame[p++] = 0x67; // 'g'
+  frame[p++] = 0x00;
+  if (!isAscii) frame[p++] = 0x00;
+  frame.set(bodyBytes, p);
   return frame;
 }
 
@@ -1029,21 +1144,77 @@ function buildApicFrame(imageBytes: Uint8Array, mime: string): Uint8Array {
   return frame;
 }
 
+async function blobToUint8Array(blob: Blob): Promise<Uint8Array> {
+  return new Uint8Array(await blob.arrayBuffer());
+}
+
+function buildId3v2TagSection(
+  existingTags: ParsedAudioTags,
+  updates: AudioTagWriteUpdates,
+  existingCoverBytes?: Uint8Array,
+  existingCoverMime?: string
+): Uint8Array {
+  const frames: Uint8Array[] = [];
+  const finalTitle = updates.title ?? existingTags.title;
+  const finalArtist = updates.artist ?? existingTags.artist;
+  const finalAlbum = updates.album ?? existingTags.album;
+  const finalGenre = updates.genre ?? existingTags.genre;
+  const finalYear = updates.year !== undefined ? updates.year : existingTags.year;
+  const finalLyrics = updates.lyrics !== undefined ? updates.lyrics.trim() : existingTags.lyrics;
+
+  if (finalTitle) frames.push(buildTextFrame('TIT2', finalTitle));
+  if (finalArtist && finalArtist !== '<unknown>') frames.push(buildTextFrame('TPE1', finalArtist));
+  if (finalAlbum) frames.push(buildTextFrame('TALB', finalAlbum));
+  if (finalGenre) frames.push(buildTextFrame('TCON', finalGenre));
+  if (finalYear && finalYear >= 1900 && finalYear <= 2099) {
+    frames.push(buildTextFrame('TYER', String(finalYear)));
+  }
+  if (finalLyrics) {
+    frames.push(buildUsltFrame(finalLyrics));
+  }
+
+  if (!updates.removeCover) {
+    if (updates.coverBytes && updates.coverBytes.length > 0) {
+      frames.push(buildApicFrame(updates.coverBytes, updates.coverMime || 'image/jpeg'));
+    } else if (existingCoverBytes && existingCoverBytes.length > 0) {
+      frames.push(buildApicFrame(existingCoverBytes, existingCoverMime || 'image/jpeg'));
+    }
+  }
+
+  const totalFramesSize = frames.reduce((acc, f) => acc + f.length, 0);
+  const padding = 256;
+  const id3Size = totalFramesSize + padding;
+  const [s0, s1, s2, s3] = intToSyncSafe(id3Size);
+
+  const out = new Uint8Array(10 + id3Size);
+  out[0] = 0x49;
+  out[1] = 0x44;
+  out[2] = 0x33;
+  out[3] = 0x03;
+  out[4] = 0x00;
+  out[5] = 0x00;
+  out[6] = s0;
+  out[7] = s1;
+  out[8] = s2;
+  out[9] = s3;
+
+  let pos = 10;
+  for (const f of frames) {
+    out.set(f, pos);
+    pos += f.length;
+  }
+  return out;
+}
+
 /**
- * Rewrites ID3v2.3 header on an MP3 ArrayBuffer with updated Title, Artist, Album, and APIC cover art,
- * preserving the exact original audio frames.
+ * Rewrites ID3v2.3 header on an MP3 ArrayBuffer with updated Title, Artist, Album, Genre, Year,
+ * USLT Lyrics, and APIC cover art, preserving the exact original audio frames.
  */
 export function buildUpdatedMp3Buffer(
   originalBuffer: ArrayBuffer,
-  updates: {
-    title?: string;
-    artist?: string;
-    album?: string;
-    genre?: string;
-    year?: number;
-    coverBytes?: Uint8Array;
-    coverMime?: string;
-  }
+  updates: AudioTagWriteUpdates,
+  existingCoverBytes?: Uint8Array,
+  existingCoverMime?: string
 ): Uint8Array {
   const origBytes = new Uint8Array(originalBuffer);
   let audioStart = 0;
@@ -1060,49 +1231,492 @@ export function buildUpdatedMp3Buffer(
     existingTags = parseId3v2(origBytes);
   }
 
-  const frames: Uint8Array[] = [];
-  const finalTitle = updates.title ?? existingTags.title;
-  const finalArtist = updates.artist ?? existingTags.artist;
-  const finalAlbum = updates.album ?? existingTags.album;
-  const finalGenre = updates.genre ?? existingTags.genre;
-  const finalYear = updates.year !== undefined ? updates.year : existingTags.year;
-
-  if (finalTitle) frames.push(buildTextFrame('TIT2', finalTitle));
-  if (finalArtist) frames.push(buildTextFrame('TPE1', finalArtist));
-  if (finalAlbum) frames.push(buildTextFrame('TALB', finalAlbum));
-  if (finalGenre) frames.push(buildTextFrame('TCON', finalGenre));
-  if (finalYear && finalYear >= 1900 && finalYear <= 2099) {
-    frames.push(buildTextFrame('TYER', String(finalYear)));
-  }
-  if (updates.coverBytes && updates.coverBytes.length > 0) {
-    frames.push(buildApicFrame(updates.coverBytes, updates.coverMime || 'image/jpeg'));
-  }
-
-  const totalFramesSize = frames.reduce((acc, f) => acc + f.length, 0);
-  const padding = 256;
-  const id3Size = totalFramesSize + padding;
-  const [s0, s1, s2, s3] = intToSyncSafe(id3Size);
-
-  const header = new Uint8Array(10);
-  header[0] = 0x49;
-  header[1] = 0x44;
-  header[2] = 0x33;
-  header[3] = 0x03;
-  header[4] = 0x00;
-  header[5] = 0x00;
-  header[6] = s0;
-  header[7] = s1;
-  header[8] = s2;
-  header[9] = s3;
-
+  const tagSection = buildId3v2TagSection(
+    existingTags,
+    updates,
+    existingCoverBytes,
+    existingCoverMime
+  );
   const audioBody = origBytes.subarray(audioStart);
-  const out = new Uint8Array(10 + id3Size + audioBody.length);
-  out.set(header, 0);
-  let pos = 10;
-  for (const f of frames) {
-    out.set(f, pos);
-    pos += f.length;
-  }
-  out.set(audioBody, 10 + id3Size);
+  const out = new Uint8Array(tagSection.length + audioBody.length);
+  out.set(tagSection, 0);
+  out.set(audioBody, tagSection.length);
   return out;
 }
+
+function buildFlacVorbisCommentBlock(comments: Map<string, string[]>, vendor = 'Symphony No. 9'): Uint8Array {
+  const te = new TextEncoder();
+  const vendorBytes = te.encode(vendor);
+  const encodedComments: Uint8Array[] = [];
+  for (const [k, vals] of comments.entries()) {
+    for (const v of vals) {
+      if (!v) continue;
+      encodedComments.push(te.encode(`${k}=${v}`));
+    }
+  }
+  const totalLen =
+    4 +
+    vendorBytes.length +
+    4 +
+    encodedComments.reduce((acc, c) => acc + 4 + c.length, 0);
+  const buf = new Uint8Array(totalLen);
+  const dv = new DataView(buf.buffer);
+  let p = 0;
+  dv.setUint32(p, vendorBytes.length, true);
+  p += 4;
+  buf.set(vendorBytes, p);
+  p += vendorBytes.length;
+  dv.setUint32(p, encodedComments.length, true);
+  p += 4;
+  for (const c of encodedComments) {
+    dv.setUint32(p, c.length, true);
+    p += 4;
+    buf.set(c, p);
+    p += c.length;
+  }
+  return buf;
+}
+
+function buildFlacPictureBlock(imageBytes: Uint8Array, mime: string): Uint8Array {
+  const mimeBytes = new TextEncoder().encode(mime || 'image/jpeg');
+  const buf = new Uint8Array(32 + mimeBytes.length + imageBytes.length);
+  const dv = new DataView(buf.buffer);
+  let p = 0;
+  dv.setUint32(p, 3, false); // Front Cover
+  p += 4;
+  dv.setUint32(p, mimeBytes.length, false);
+  p += 4;
+  buf.set(mimeBytes, p);
+  p += mimeBytes.length;
+  dv.setUint32(p, 0, false); // description len
+  p += 4;
+  dv.setUint32(p, 0, false); // width
+  p += 4;
+  dv.setUint32(p, 0, false); // height
+  p += 4;
+  dv.setUint32(p, 0, false); // depth
+  p += 4;
+  dv.setUint32(p, 0, false); // colors
+  p += 4;
+  dv.setUint32(p, imageBytes.length, false);
+  p += 4;
+  buf.set(imageBytes, p);
+  return buf;
+}
+
+export function buildUpdatedFlacBuffer(
+  originalBuffer: ArrayBuffer,
+  updates: AudioTagWriteUpdates
+): Uint8Array | null {
+  const bytes = new Uint8Array(originalBuffer);
+  if (
+    bytes.length < 8 ||
+    bytes[0] !== 0x66 ||
+    bytes[1] !== 0x4c ||
+    bytes[2] !== 0x61 ||
+    bytes[3] !== 0x43
+  ) {
+    return null;
+  }
+
+  let offset = 4;
+  const keptBlocks: { type: number; data: Uint8Array }[] = [];
+  let existingPictureBlock: Uint8Array | null = null;
+  const existingComments = new Map<string, string[]>();
+  let vendor = 'Symphony No. 9';
+
+  while (offset + 4 <= bytes.length) {
+    const header = bytes[offset];
+    const isLast = (header & 0x80) !== 0;
+    const blockType = header & 0x7f;
+    const len = (bytes[offset + 1] << 16) | (bytes[offset + 2] << 8) | bytes[offset + 3];
+    offset += 4;
+    if (len < 0 || offset + len > bytes.length) return null;
+    const payload = bytes.subarray(offset, offset + len);
+    offset += len;
+
+    if (blockType === 4) {
+      if (payload.length >= 8) {
+        const dv = new DataView(payload.buffer, payload.byteOffset, payload.byteLength);
+        let p = 0;
+        const vLen = dv.getUint32(p, true);
+        p += 4;
+        if (p + vLen <= payload.length) {
+          vendor = new TextDecoder('utf-8').decode(payload.subarray(p, p + vLen)) || vendor;
+          p += vLen;
+          if (p + 4 <= payload.length) {
+            const count = dv.getUint32(p, true);
+            p += 4;
+            for (let i = 0; i < count && p + 4 <= payload.length; i++) {
+              const cLen = dv.getUint32(p, true);
+              p += 4;
+              if (cLen > payload.length - p) break;
+              const entry = new TextDecoder('utf-8').decode(payload.subarray(p, p + cLen));
+              p += cLen;
+              const eq = entry.indexOf('=');
+              if (eq > 0) {
+                const k = entry.slice(0, eq).toUpperCase();
+                const v = entry.slice(eq + 1);
+                const list = existingComments.get(k) || [];
+                list.push(v);
+                existingComments.set(k, list);
+              }
+            }
+          }
+        }
+      }
+    } else if (blockType === 6) {
+      if (!existingPictureBlock) existingPictureBlock = payload;
+    } else if (blockType !== 1) {
+      // Keep STREAMINFO (0), SEEKTABLE, CUESHEET, APPLICATION (skip old PADDING 1)
+      keptBlocks.push({ type: blockType, data: payload });
+    }
+
+    if (isLast) break;
+  }
+
+  const audioFrames = bytes.subarray(offset);
+  if (updates.title !== undefined) {
+    if (updates.title) existingComments.set('TITLE', [updates.title]);
+    else existingComments.delete('TITLE');
+  }
+  if (updates.artist !== undefined) {
+    if (updates.artist && updates.artist !== '<unknown>') existingComments.set('ARTIST', [updates.artist]);
+    else existingComments.delete('ARTIST');
+  }
+  if (updates.album !== undefined) {
+    if (updates.album) existingComments.set('ALBUM', [updates.album]);
+    else existingComments.delete('ALBUM');
+  }
+  if (updates.genre !== undefined) {
+    if (updates.genre) existingComments.set('GENRE', [updates.genre]);
+    else existingComments.delete('GENRE');
+  }
+  if (updates.year !== undefined) {
+    if (updates.year >= 1900 && updates.year <= 2099) existingComments.set('DATE', [String(updates.year)]);
+    else existingComments.delete('DATE');
+  }
+  if (updates.lyrics !== undefined) {
+    const cleanLyrics = updates.lyrics.trim();
+    existingComments.delete('UNSYNCEDLYRICS');
+    if (cleanLyrics) existingComments.set('LYRICS', [cleanLyrics]);
+    else existingComments.delete('LYRICS');
+  }
+
+  const finalBlocks: { type: number; data: Uint8Array }[] = [...keptBlocks];
+  finalBlocks.push({ type: 4, data: buildFlacVorbisCommentBlock(existingComments, vendor) });
+
+  if (!updates.removeCover) {
+    if (updates.coverBytes && updates.coverBytes.length > 0) {
+      finalBlocks.push({
+        type: 6,
+        data: buildFlacPictureBlock(updates.coverBytes, updates.coverMime || 'image/jpeg'),
+      });
+    } else if (existingPictureBlock) {
+      finalBlocks.push({ type: 6, data: existingPictureBlock });
+    }
+  }
+
+  // Add small padding block (type 1)
+  finalBlocks.push({ type: 1, data: new Uint8Array(256) });
+
+  const totalMetaSize = finalBlocks.reduce((acc, b) => acc + 4 + b.data.length, 0);
+  const out = new Uint8Array(4 + totalMetaSize + audioFrames.length);
+  out[0] = 0x66;
+  out[1] = 0x4c;
+  out[2] = 0x61;
+  out[3] = 0x43;
+
+  let p = 4;
+  for (let i = 0; i < finalBlocks.length; i++) {
+    const blk = finalBlocks[i];
+    const isLast = i === finalBlocks.length - 1;
+    const len = blk.data.length;
+    out[p++] = (isLast ? 0x80 : 0x00) | (blk.type & 0x7f);
+    out[p++] = (len >> 16) & 0xff;
+    out[p++] = (len >> 8) & 0xff;
+    out[p++] = len & 0xff;
+    out.set(blk.data, p);
+    p += len;
+  }
+  out.set(audioFrames, p);
+  return out;
+}
+
+export function buildUpdatedWavBuffer(
+  originalBuffer: ArrayBuffer,
+  updates: AudioTagWriteUpdates,
+  existingTags: ParsedAudioTags,
+  existingCoverBytes?: Uint8Array,
+  existingCoverMime?: string
+): Uint8Array | null {
+  const bytes = new Uint8Array(originalBuffer);
+  if (
+    bytes.length < 12 ||
+    bytes[0] !== 0x52 ||
+    bytes[1] !== 0x49 ||
+    bytes[2] !== 0x46 ||
+    bytes[3] !== 0x46 ||
+    bytes[8] !== 0x57 ||
+    bytes[9] !== 0x41 ||
+    bytes[10] !== 0x56 ||
+    bytes[11] !== 0x45
+  ) {
+    return null;
+  }
+
+  const chunks: Uint8Array[] = [];
+  let pos = 12;
+  while (pos + 8 <= bytes.length) {
+    const chunkId = String.fromCharCode(bytes[pos], bytes[pos + 1], bytes[pos + 2], bytes[pos + 3]);
+    const chunkSize = readUint32LE(bytes, pos + 4);
+    const dataStart = pos + 8;
+    const paddedEnd = Math.min(bytes.length, dataStart + chunkSize + (chunkSize % 2));
+    if (chunkSize < 0 || dataStart + chunkSize > bytes.length) break;
+
+    if (chunkId !== 'id3 ' && chunkId !== 'ID3 ') {
+      chunks.push(bytes.subarray(pos, paddedEnd));
+    }
+    pos = paddedEnd;
+  }
+
+  const tagSection = buildId3v2TagSection(
+    existingTags,
+    updates,
+    existingCoverBytes,
+    existingCoverMime
+  );
+  const padByte = tagSection.length % 2;
+  const id3Chunk = new Uint8Array(8 + tagSection.length + padByte);
+  id3Chunk[0] = 0x69; // 'i'
+  id3Chunk[1] = 0x64; // 'd'
+  id3Chunk[2] = 0x33; // '3'
+  id3Chunk[3] = 0x20; // ' '
+  const dvChunk = new DataView(id3Chunk.buffer);
+  dvChunk.setUint32(4, tagSection.length, true);
+  id3Chunk.set(tagSection, 8);
+  chunks.push(id3Chunk);
+
+  const bodyLen = chunks.reduce((acc, c) => acc + c.length, 0);
+  const out = new Uint8Array(12 + bodyLen);
+  out.set(bytes.subarray(0, 12), 0);
+  const dvOut = new DataView(out.buffer);
+  dvOut.setUint32(4, 4 + bodyLen, true);
+  let p = 12;
+  for (const c of chunks) {
+    out.set(c, p);
+    p += c.length;
+  }
+  return out;
+}
+
+const FFMPEG_TAGGABLE_EXTS = new Map<string, { muxer: string; mime: string; supportsCover: boolean }>([
+  ['m4a', { muxer: 'ipod', mime: 'audio/mp4', supportsCover: true }],
+  ['m4b', { muxer: 'ipod', mime: 'audio/mp4', supportsCover: true }],
+  ['mp4', { muxer: 'mp4', mime: 'audio/mp4', supportsCover: true }],
+  ['alac', { muxer: 'ipod', mime: 'audio/mp4', supportsCover: true }],
+  ['ogg', { muxer: 'ogg', mime: 'audio/ogg', supportsCover: false }],
+  ['oga', { muxer: 'ogg', mime: 'audio/ogg', supportsCover: false }],
+  ['opus', { muxer: 'opus', mime: 'audio/opus', supportsCover: false }],
+  ['wma', { muxer: 'asf', mime: 'audio/x-ms-wma', supportsCover: false }],
+]);
+
+/**
+ * Rewrites embedded tags, lyrics, and cover art inside audio files cleanly without re-encoding audio.
+ */
+export async function buildUpdatedAudioFileBuffer(
+  sourceFile: File,
+  extension: string,
+  updates: AudioTagWriteUpdates
+): Promise<{
+  bytes: Uint8Array;
+  mime: string;
+  embeddedCover: boolean;
+  embeddedTags: boolean;
+} | null> {
+  const ext = extension.toLowerCase().trim();
+  const existingTags = await parseAudioFileTags(sourceFile).catch(() => ({} as ParsedAudioTags));
+
+  let existingCoverBytes: Uint8Array | undefined;
+  let existingCoverMime: string | undefined;
+  if (!updates.removeCover && !updates.coverBytes && existingTags.coverBlob) {
+    existingCoverBytes = await blobToUint8Array(existingTags.coverBlob);
+    existingCoverMime = existingTags.coverBlob.type || 'image/jpeg';
+  }
+
+  if (ext === 'mp3') {
+    const origBuf = await sourceFile.arrayBuffer();
+    const bytes = buildUpdatedMp3Buffer(origBuf, updates, existingCoverBytes, existingCoverMime);
+    return {
+      bytes,
+      mime: 'audio/mpeg',
+      embeddedCover: Boolean(!updates.removeCover && (updates.coverBytes?.length || existingCoverBytes?.length)),
+      embeddedTags: true,
+    };
+  }
+
+  if (ext === 'flac' || ext === 'fla') {
+    const origBuf = await sourceFile.arrayBuffer();
+    const bytes = buildUpdatedFlacBuffer(origBuf, updates);
+    if (bytes) {
+      return {
+        bytes,
+        mime: 'audio/flac',
+        embeddedCover: Boolean(!updates.removeCover && (updates.coverBytes?.length || existingCoverBytes?.length)),
+        embeddedTags: true,
+      };
+    }
+  }
+
+  if (ext === 'wav') {
+    const origBuf = await sourceFile.arrayBuffer();
+    const bytes = buildUpdatedWavBuffer(
+      origBuf,
+      updates,
+      existingTags,
+      existingCoverBytes,
+      existingCoverMime
+    );
+    if (bytes) {
+      return {
+        bytes,
+        mime: 'audio/wav',
+        embeddedCover: Boolean(!updates.removeCover && (updates.coverBytes?.length || existingCoverBytes?.length)),
+        embeddedTags: true,
+      };
+    }
+  }
+
+  const ffMeta = FFMPEG_TAGGABLE_EXTS.get(ext);
+  if (!ffMeta) {
+    return null;
+  }
+
+  return enqueueSharedFFmpegJob(async () => {
+    const ffmpeg = await getSharedLoadedFFmpeg();
+    const stamp = Date.now() + Math.floor(Math.random() * 1000);
+    const mountDir = `/tag_in_${stamp}`;
+    const inputName = `input.${ext}`;
+    const inputPath = `${mountDir}/${inputName}`;
+    const coverExt = (updates.coverMime || '').includes('png') ? 'png' : 'jpg';
+    const coverPath = `/tag_cover_${stamp}.${coverExt}`;
+    const outPath = `/tag_out_${stamp}.${ext}`;
+    const hasNewCover = Boolean(ffMeta.supportsCover && !updates.removeCover && updates.coverBytes && updates.coverBytes.length > 0);
+
+    try {
+      await ffmpeg.createDir(mountDir).catch(() => {});
+      await ffmpeg.mount(
+        FFFSType.WORKERFS,
+        { blobs: [{ name: inputName, data: sourceFile }] },
+        mountDir
+      );
+
+      const args: string[] = ['-hide_banner', '-y', '-i', inputPath];
+      if (hasNewCover && updates.coverBytes) {
+        const coverCopy = new Uint8Array(updates.coverBytes.byteLength);
+        coverCopy.set(updates.coverBytes);
+        await ffmpeg.writeFile(coverPath, coverCopy);
+        args.push('-i', coverPath, '-map', '0:a', '-map', '1:v', '-c:a', 'copy', '-c:v', 'copy', '-disposition:v:0', 'attached_pic');
+      } else if (updates.removeCover) {
+        args.push('-map', '0:a', '-vn', '-c:a', 'copy');
+      } else {
+        args.push('-map', '0', '-c', 'copy');
+      }
+
+      const finalTitle = updates.title ?? existingTags.title;
+      const finalArtist = updates.artist ?? existingTags.artist;
+      const finalAlbum = updates.album ?? existingTags.album;
+      const finalGenre = updates.genre ?? existingTags.genre;
+      const finalYear = updates.year !== undefined ? updates.year : existingTags.year;
+      const finalLyrics = updates.lyrics !== undefined ? updates.lyrics.trim() : existingTags.lyrics;
+
+      if (finalTitle) args.push('-metadata', `title=${finalTitle}`);
+      if (finalArtist && finalArtist !== '<unknown>') args.push('-metadata', `artist=${finalArtist}`);
+      if (finalAlbum) args.push('-metadata', `album=${finalAlbum}`);
+      if (finalGenre) args.push('-metadata', `genre=${finalGenre}`);
+      if (finalYear && finalYear >= 1900 && finalYear <= 2099) {
+        args.push('-metadata', `date=${String(finalYear)}`);
+      }
+      if (finalLyrics) {
+        args.push('-metadata', `lyrics=${finalLyrics}`);
+      } else if (updates.lyrics !== undefined) {
+        args.push('-metadata', 'lyrics=');
+      }
+
+      if (ffMeta.muxer === 'ipod' || ffMeta.muxer === 'mp4') {
+        args.push('-movflags', '+faststart');
+      }
+      args.push('-f', ffMeta.muxer, outPath);
+
+      const code = await ffmpeg.exec(args);
+      if (code !== 0) return null;
+
+      const rawOut = await ffmpeg.readFile(outPath);
+      if (!(rawOut instanceof Uint8Array) || rawOut.byteLength < 64) return null;
+      const copy = new Uint8Array(rawOut.byteLength);
+      copy.set(rawOut);
+      return {
+        bytes: copy,
+        mime: ffMeta.mime,
+        embeddedCover: Boolean(ffMeta.supportsCover && !updates.removeCover && (hasNewCover || existingTags.coverBlob)),
+        embeddedTags: true,
+      };
+    } catch {
+      return null;
+    } finally {
+      await ffmpeg.deleteFile(outPath).catch(() => {});
+      await ffmpeg.deleteFile(coverPath).catch(() => {});
+      await ffmpeg.unmount(mountDir).catch(() => {});
+      await ffmpeg.deleteDir(mountDir).catch(() => {});
+    }
+  });
+}
+
+export async function prepareCoverBytesForEmbedding(
+  blob: Blob,
+  maxSize = 2048
+): Promise<{ bytes: Uint8Array; mime: string }> {
+  const standardMime = /^image\/(jpeg|jpg|png|gif|bmp)$/i.test(blob.type || '');
+  if (blob.size <= 6 * 1024 * 1024 && standardMime) {
+    return {
+      bytes: new Uint8Array(await blob.arrayBuffer()),
+      mime: blob.type === 'image/jpg' ? 'image/jpeg' : blob.type || 'image/jpeg',
+    };
+  }
+  const url = URL.createObjectURL(blob);
+  try {
+    const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+      const i = new Image();
+      i.onload = () => resolve(i);
+      i.onerror = reject;
+      i.src = url;
+    });
+    const w = img.naturalWidth || img.width || 800;
+    const h = img.naturalHeight || img.height || 800;
+    const scale = Math.min(1, maxSize / Math.max(w, h));
+    const outW = Math.max(1, Math.round(w * scale));
+    const outH = Math.max(1, Math.round(h * scale));
+    const canvas = document.createElement('canvas');
+    canvas.width = outW;
+    canvas.height = outH;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) {
+      return {
+        bytes: new Uint8Array(await blob.arrayBuffer()),
+        mime: blob.type || 'image/jpeg',
+      };
+    }
+    ctx.drawImage(img, 0, 0, outW, outH);
+    const outBlob = await new Promise<Blob>((resolve) =>
+      canvas.toBlob((b) => resolve(b || blob), 'image/jpeg', 0.92)
+    );
+    return {
+      bytes: new Uint8Array(await outBlob.arrayBuffer()),
+      mime: 'image/jpeg',
+    };
+  } finally {
+    URL.revokeObjectURL(url);
+  }
+}
+
+
