@@ -114,7 +114,13 @@ public class MediaPlaybackService extends Service {
             "video/hevc",
             "video/avc",
             "video/x-vnd.on2.vp9",
-            "video/av01"
+            "video/x-vnd.on2.vp8",
+            "video/av01",
+            "video/mp4v-es",
+            "video/mpeg2",
+            "video/3gpp",
+            "video/x-ms-wmv",
+            "video/wvc1"
         };
         try {
             MediaCodecList codecList = new MediaCodecList(MediaCodecList.REGULAR_CODECS);

@@ -12,6 +12,7 @@ import android.graphics.BitmapFactory;
 import android.media.MediaCodecInfo;
 import android.media.MediaCodecList;
 import android.media.MediaMetadataRetriever;
+import android.media.MediaScannerConnection;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Environment;
@@ -33,6 +34,7 @@ import com.getcapacitor.PluginMethod;
 import com.getcapacitor.annotation.CapacitorPlugin;
 import java.io.ByteArrayOutputStream;
 import java.io.File;
+import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.io.OutputStream;
 import java.nio.charset.StandardCharsets;
@@ -45,6 +47,8 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
+import java.util.UUID;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 
@@ -53,17 +57,35 @@ public class InternalStoragePlugin extends Plugin {
     private static final int STORAGE_REQ_CODE = 9211;
     private static final Set<String> SUPPORTED_NON_VIDEO_EXTS = new HashSet<>();
     private static final Set<String> VIDEO_EXTS = new HashSet<>();
+    private final Map<String, File> pendingWriteTempFiles = new ConcurrentHashMap<>();
 
     static {
         String[] exts = new String[] {
-            "mp3", "flac", "m4a", "m4b", "aax", "aac", "wav", "ogg", "oga", "opus", "weba", "wma", "mpga", "alac",
+            // Standard & Streaming Audio
+            "mp3", "mpga", "mp2", "mp1", "aac", "adts", "m4a", "m4b", "aax", "ogg", "oga", "opus", "weba", "wma",
+            // Lossless Audio
+            "flac", "fla", "alac", "caf", "wv", "wvc", "ape", "mac", "tta", "wav", "aiff", "aif", "aifc",
+            // Surround Sound & Cinema Audio
+            "ac3", "eac3", "ec3", "dts", "dtshd", "dca", "mlp", "thd", "truehd",
+            // Voice, Retro, MIDI & Tracker Modules
+            "amr", "3ga", "awb", "spx", "oma", "aa3", "at3", "omg", "mpc", "mp+", "mpp", "voc",
+            "mid", "midi", "kar", "rmi", "mod", "s3m", "it", "xm", "mptm", "stm", "mtm", "669", "med", "far", "ult", "okt", "umx", "itp", "ptm",
+            // Documents, Images & Subtitles
             "pdf",
             "jpg", "jpeg", "png", "gif", "webp", "avif", "bmp", "svg",
             "srt", "vtt", "ass", "ssa"
         };
         Collections.addAll(SUPPORTED_NON_VIDEO_EXTS, exts);
 
-        String[] vExts = new String[] { "mp4", "webm", "mkv", "mov", "m4v", "avi", "ts", "m2ts", "3gp", "flv" };
+        String[] vExts = new String[] {
+            "mp4", "m4v", "mkv", "webm", "av1", "obu", "ivf", "h264", "264", "avc", "hevc", "h265", "265",
+            "mpg", "mpeg", "mpe", "mpv", "m1v", "m2v", "mp2", "vob", "dat", "mod", "tod", "ts", "m2ts", "mts",
+            "avi", "divx", "xvid", "ogv", "ogm", "ogx",
+            "wmv", "asf", "wm", "vc1", "mov", "qt", "mqv",
+            "3gp", "3g2", "flv", "f4v", "h261", "261", "h263", "263", "dv", "dif",
+            "mjpeg", "mjpg", "mjp", "drc", "dirac", "vc2", "vp3", "vp5", "vp6",
+            "rm", "rmvb", "rv", "rv10", "rv20", "rv30", "rv40", "nsv", "wtv", "mxf"
+        };
         Collections.addAll(VIDEO_EXTS, vExts);
     }
 
@@ -578,26 +600,167 @@ public class InternalStoragePlugin extends Plugin {
                 case "mkv":
                     return "video/x-matroska";
                 case "mov":
+                case "qt":
+                case "mqv":
                     return "video/quicktime";
                 case "m4v":
                     return "video/x-m4v";
                 case "avi":
+                case "divx":
+                case "xvid":
                     return "video/x-msvideo";
+                case "wmv":
+                case "wm":
+                case "vc1":
+                    return "video/x-ms-wmv";
+                case "asf":
+                    return "video/x-ms-asf";
+                case "mpg":
+                case "mpeg":
+                case "mpe":
+                case "mpv":
+                case "m1v":
+                case "m2v":
+                case "vob":
+                case "dat":
+                case "mod":
+                case "tod":
+                    return "video/mpeg";
                 case "ts":
                 case "m2ts":
+                case "mts":
                     return "video/mp2t";
                 case "3gp":
                     return "video/3gpp";
+                case "3g2":
+                    return "video/3gpp2";
                 case "flv":
+                case "f4v":
                     return "video/x-flv";
+                case "ogv":
+                case "ogm":
+                case "ogx":
+                    return "video/ogg";
+                case "rm":
+                case "rmvb":
+                case "rv":
+                case "rv10":
+                case "rv20":
+                case "rv30":
+                case "rv40":
+                    return "application/vnd.rn-realmedia-vbr";
                 case "webm":
                     return "video/webm";
+                case "dv":
+                case "dif":
+                    return "video/dv";
+                case "mjpeg":
+                case "mjpg":
+                case "mjp":
+                    return "video/x-motion-jpeg";
+                case "h263":
+                case "263":
+                    return "video/3gpp";
                 case "mp4":
                 default:
                     return "video/mp4";
             }
         }
-        return "";
+        switch (ext) {
+            case "mp3":
+            case "mpga":
+            case "mp2":
+            case "mp1":
+                return "audio/mpeg";
+            case "aac":
+            case "adts":
+                return "audio/aac";
+            case "m4a":
+            case "m4b":
+            case "aax":
+            case "alac":
+                return "audio/mp4";
+            case "ogg":
+            case "oga":
+            case "spx":
+                return "audio/ogg";
+            case "opus":
+                return "audio/opus";
+            case "weba":
+                return "audio/webm";
+            case "wma":
+                return "audio/x-ms-wma";
+            case "flac":
+            case "fla":
+                return "audio/flac";
+            case "wv":
+            case "wvc":
+                return "audio/x-wavpack";
+            case "ape":
+            case "mac":
+                return "audio/x-ape";
+            case "tta":
+                return "audio/x-tta";
+            case "wav":
+                return "audio/wav";
+            case "aiff":
+            case "aif":
+            case "aifc":
+                return "audio/aiff";
+            case "caf":
+                return "audio/x-caf";
+            case "ac3":
+                return "audio/ac3";
+            case "eac3":
+            case "ec3":
+                return "audio/eac3";
+            case "dts":
+            case "dtshd":
+            case "dca":
+                return "audio/vnd.dts";
+            case "mlp":
+            case "thd":
+            case "truehd":
+                return "audio/truehd";
+            case "amr":
+            case "3ga":
+            case "awb":
+                return "audio/amr";
+            case "oma":
+            case "aa3":
+            case "at3":
+            case "omg":
+                return "audio/x-oma";
+            case "mpc":
+            case "mp+":
+            case "mpp":
+                return "audio/x-musepack";
+            case "voc":
+                return "audio/x-voc";
+            case "mid":
+            case "midi":
+            case "kar":
+            case "rmi":
+                return "audio/midi";
+            case "mod":
+            case "s3m":
+            case "it":
+            case "xm":
+            case "mptm":
+            case "stm":
+            case "mtm":
+            case "669":
+            case "med":
+            case "far":
+            case "ult":
+            case "okt":
+            case "umx":
+            case "itp":
+            case "ptm":
+                return "audio/x-mod";
+            default:
+                return "";
+        }
     }
 
     private List<String> probe4kHardwareDecoders() {
@@ -606,7 +769,13 @@ public class InternalStoragePlugin extends Plugin {
             "video/hevc",
             "video/avc",
             "video/x-vnd.on2.vp9",
-            "video/av01"
+            "video/x-vnd.on2.vp8",
+            "video/av01",
+            "video/mp4v-es",
+            "video/mpeg2",
+            "video/3gpp",
+            "video/x-ms-wmv",
+            "video/wvc1"
         };
         try {
             MediaCodecList codecList = new MediaCodecList(MediaCodecList.REGULAR_CODECS);
@@ -691,6 +860,136 @@ public class InternalStoragePlugin extends Plugin {
         ret.put("renamed", ok);
         if (newPath != null) ret.put("newPath", newPath);
         call.resolve(ret);
+    }
+
+    @PluginMethod
+    public void beginNativeFileWrite(PluginCall call) {
+        getBridge().execute(() -> {
+            JSObject ret = new JSObject();
+            try {
+                String sessionId = UUID.randomUUID().toString();
+                File tmp = new File(getContext().getCacheDir(), "sym_write_" + sessionId + ".tmp");
+                if (tmp.exists()) {
+                    tmp.delete();
+                }
+                pendingWriteTempFiles.put(sessionId, tmp);
+                ret.put("sessionId", sessionId);
+            } catch (Exception e) {
+                ret.put("error", e.getMessage());
+            }
+            call.resolve(ret);
+        });
+    }
+
+    @PluginMethod
+    public void appendNativeFileChunk(PluginCall call) {
+        final String sessionId = call.getString("sessionId");
+        final String base64Chunk = call.getString("base64Chunk");
+        getBridge().execute(() -> {
+            JSObject ret = new JSObject();
+            boolean ok = false;
+            if (sessionId != null && base64Chunk != null) {
+                File tmp = pendingWriteTempFiles.get(sessionId);
+                if (tmp != null) {
+                    try {
+                        byte[] decoded = Base64.decode(base64Chunk, Base64.DEFAULT);
+                        try (FileOutputStream fos = new FileOutputStream(tmp, true)) {
+                            fos.write(decoded);
+                            fos.flush();
+                        }
+                        ok = true;
+                    } catch (Exception ignored) {
+                        ok = false;
+                    }
+                }
+            }
+            ret.put("ok", ok);
+            call.resolve(ret);
+        });
+    }
+
+    @PluginMethod
+    public void commitNativeFileWritePreservingDate(PluginCall call) {
+        final String sessionId = call.getString("sessionId");
+        final String abs = call.getString("absolutePath");
+        final Double requestedMtimeDouble = call.getDouble("preserveLastModifiedMs", 0.0);
+        final long requestedMtime = requestedMtimeDouble != null ? requestedMtimeDouble.longValue() : 0L;
+
+        getBridge().execute(() -> {
+            JSObject ret = new JSObject();
+            boolean written = false;
+            long finalSize = 0L;
+            long finalMtime = requestedMtime;
+
+            File tmp = sessionId != null ? pendingWriteTempFiles.remove(sessionId) : null;
+            try {
+                if (tmp != null && tmp.exists() && tmp.length() > 0L && abs != null && !abs.isEmpty()) {
+                    File target = new File(abs);
+                    long origMtime = requestedMtime > 0L
+                        ? requestedMtime
+                        : (target.exists() ? target.lastModified() : 0L);
+
+                    File parent = target.getParentFile();
+                    if (parent != null && !parent.exists()) {
+                        parent.mkdirs();
+                    }
+
+                    byte[] buf = new byte[65536];
+                    try (FileInputStream fis = new FileInputStream(tmp);
+                         FileOutputStream fos = new FileOutputStream(target, false)) {
+                        int n;
+                        while ((n = fis.read(buf)) > 0) {
+                            fos.write(buf, 0, n);
+                        }
+                        fos.flush();
+                        try {
+                            fos.getFD().sync();
+                        } catch (Exception ignored) {
+                        }
+                    }
+
+                    if (origMtime > 0L) {
+                        target.setLastModified(origMtime);
+                    }
+                    finalSize = target.length();
+                    finalMtime = origMtime > 0L ? origMtime : target.lastModified();
+                    written = true;
+
+                    try {
+                        MediaScannerConnection.scanFile(
+                            getContext(),
+                            new String[] { abs },
+                            null,
+                            null
+                        );
+                    } catch (Exception ignored) {
+                    }
+                }
+            } catch (Exception ignored) {
+                written = false;
+            } finally {
+                if (tmp != null && tmp.exists()) {
+                    tmp.delete();
+                }
+            }
+
+            ret.put("written", written);
+            ret.put("size", finalSize);
+            ret.put("lastModified", finalMtime);
+            call.resolve(ret);
+        });
+    }
+
+    @PluginMethod
+    public void cancelNativeFileWrite(PluginCall call) {
+        final String sessionId = call.getString("sessionId");
+        if (sessionId != null) {
+            File tmp = pendingWriteTempFiles.remove(sessionId);
+            if (tmp != null && tmp.exists()) {
+                tmp.delete();
+            }
+        }
+        call.resolve(new JSObject());
     }
 
     @PluginMethod
