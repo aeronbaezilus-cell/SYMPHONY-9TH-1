@@ -7,6 +7,7 @@ import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
 import android.view.View;
+import android.view.ViewGroup;
 import android.view.WindowManager;
 import android.webkit.WebSettings;
 import android.webkit.WebView;
@@ -50,12 +51,64 @@ public class MainActivity extends BridgeActivity {
             // Ignore if WebView settings are unavailable
         }
 
+        clearKeepScreenOnFlags();
+
         // Let the Capacitor WebView initialize and paint its first frame
         // before presenting Android runtime permission dialogs.
         new Handler(Looper.getMainLooper()).postDelayed(
             this::requestAndroidPermissionsIfNeeded,
             650
         );
+    }
+
+    @Override
+    public void onResume() {
+        super.onResume();
+        clearKeepScreenOnFlags();
+    }
+
+    @Override
+    public void onWindowFocusChanged(boolean hasFocus) {
+        super.onWindowFocusChanged(hasFocus);
+        if (hasFocus) {
+            clearKeepScreenOnFlags();
+        }
+    }
+
+    @Override
+    public void onUserInteraction() {
+        super.onUserInteraction();
+        clearKeepScreenOnFlags();
+    }
+
+    private void clearKeepScreenOnFlags() {
+        try {
+            if (getWindow() != null) {
+                getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+            }
+        } catch (Exception ignored) {
+            // Ignore window flag errors
+        }
+        try {
+            if (this.bridge != null && this.bridge.getWebView() != null) {
+                clearViewKeepScreenOnRecursive(this.bridge.getWebView());
+            }
+        } catch (Exception ignored) {
+            // Ignore WebView errors
+        }
+    }
+
+    private void clearViewKeepScreenOnRecursive(View view) {
+        if (view == null) return;
+        if (view.getKeepScreenOn()) {
+            view.setKeepScreenOn(false);
+        }
+        if (view instanceof ViewGroup) {
+            ViewGroup group = (ViewGroup) view;
+            for (int i = 0; i < group.getChildCount(); i++) {
+                clearViewKeepScreenOnRecursive(group.getChildAt(i));
+            }
+        }
     }
 
     private void requestAndroidPermissionsIfNeeded() {

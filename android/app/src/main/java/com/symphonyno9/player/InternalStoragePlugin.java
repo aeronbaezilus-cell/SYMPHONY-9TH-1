@@ -230,7 +230,6 @@ public class InternalStoragePlugin extends Plugin {
 
     @PluginMethod
     public void requestHardwareAcceleration(PluginCall call) {
-        final boolean keepScreenOn = Boolean.TRUE.equals(call.getBoolean("keepScreenOn", false));
         final boolean preferHighRes = Boolean.TRUE.equals(call.getBoolean("preferHighRes", true));
 
         getBridge().execute(() -> {
@@ -255,21 +254,17 @@ public class InternalStoragePlugin extends Plugin {
                                     WindowManager.LayoutParams.FLAG_HARDWARE_ACCELERATED
                                 );
                             }
-                            if (keepScreenOn) {
-                                window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
-                            } else {
-                                window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
-                            }
+                            window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
                             windowHw[0] = (window.getAttributes().flags & WindowManager.LayoutParams.FLAG_HARDWARE_ACCELERATED) != 0;
                         }
                         if (webView != null) {
                             if (preferHighRes && webView.getLayerType() != View.LAYER_TYPE_HARDWARE) {
                                 webView.setLayerType(View.LAYER_TYPE_HARDWARE, null);
                             }
-                            webView.setKeepScreenOn(keepScreenOn);
+                            webView.setKeepScreenOn(false);
                             webViewHw[0] = webView.isHardwareAccelerated();
                             layerHw[0] = webView.getLayerType() == View.LAYER_TYPE_HARDWARE;
-                            keepScreenApplied[0] = webView.getKeepScreenOn();
+                            keepScreenApplied[0] = false;
                         }
                     } catch (Exception ignored) {
                         // Keep safe defaults
