@@ -434,7 +434,7 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
     void (async () => {
       const [hwRes, ctrlRes] = await Promise.all([
         requestVideoHardwareAcceleration({
-          keepScreenOn: isPlaying && !backgroundAudioMode,
+          keepScreenOn: false,
           preferHighRes: preferHw,
         }),
         configureNativeMediaController({

@@ -5,16 +5,24 @@ import {
   FolderOpen,
   HardDrive,
   Lock,
+  Maximize2,
+  Monitor,
   Music,
   Pause,
   Play,
+  Repeat,
   ShieldCheck,
+  Shuffle,
+  SkipBack,
   SkipForward,
+  Smartphone,
+  Volume2,
   Wallpaper,
 } from 'lucide-react';
 import {
   AiVoiceReaderProfile,
   AmbientAudioConfig,
+  AudioEngineSettings,
   AudiobookBookmark,
   DeviceFileEntry,
   GestureLockSettings,
@@ -95,6 +103,8 @@ import {
   fallbackRecordsToEntries,
   fileListToEntriesAsync,
   findFolderCoverEntry,
+  formatDuration,
+  getExtension,
   materializeFileBlob,
   observeDirectoryHandle,
   probeAudioDuration,
@@ -125,10 +135,18 @@ import {
 import { extractVideoThumbnailAndMeta } from './lib/videoThumbnail';
 import {
   getCachedUniversalAudio,
+  isMidiExtension,
+  isTrackerModuleExtension,
   prepareUniversalAudioPlayback,
   probeUniversalAudioMetaAndTags,
   shouldPreferUniversalAudioDecode,
 } from './lib/universalAudioEngine';
+import {
+  loadAudioEngineSettings,
+  resumeAudioDspIfAttached,
+  saveAudioEngineSettings,
+  syncAudioDsp,
+} from './lib/audioDsp';
 import {
   buildUpdatedAudioFileBuffer,
   parseAudioFileTags,
@@ -148,18 +166,29 @@ import { ArtworkEditorModal, ArtworkSaveResult } from './components/ArtworkEdito
 import { GestureLockModal, GestureLockModalMode } from './components/GestureLockModal';
 import { GestureSecurityModal } from './components/GestureSecurityModal';
 import { PWAInstallButton } from './components/PWAInstallButton';
+import { SteadyScrubber } from './components/SteadyScrubber';
+import { useDeviceDimension } from './hooks/useDeviceDimension';
 import {
   blobToLockScreenDataUrl,
   clearAndroidMediaNotification,
   configureNativeMediaController,
   getCachedLockScreenArtworkDataUrl,
+  getNativeSystemVolume,
+  setNativeAudioFocusConfig,
   setNativeFloatingOverlay,
   subscribeNativeMediaActions,
+  subscribeNativeSystemVolume,
   syncAndroidMediaNotification,
   updateAndroidMediaPosition,
 } from './lib/mediaNotification';
 
 export default function App() {
+  const {
+    layoutMode,
+    setLayoutMode,
+    dimension: deviceDimension,
+    isPcDimension,
+  } = useDeviceDimension();
   const [workspace, setWorkspace] = useState<MainWorkspace>(() => {
     try {
       const saved = localStorage.getItem('symphony_active_workspace_v1') as MainWorkspace | null;
@@ -176,6 +205,7 @@ export default function App() {
   const [rootHandle, setRootHandle] = useState<FileSystemDirectoryHandle | null>(null);
   const [needsReconnect, setNeedsReconnect] = useState(false);
   const [syncing, setSyncing] = useState(false);
+  const [libraryHydrating, setLibraryHydrating] = useState(true);
 
   const [permissions, setPermissions] = useState<PermissionState>(DEFAULT_PERMISSIONS);
   const [permissionsOpen, setPermissionsOpen] = useState(false);
@@ -229,6 +259,26 @@ export default function App() {
   });
   const audiobookSpeedRef = useRef(1);
   audiobookSpeedRef.current = audiobookSpeed;
+
+  // Audio Engine Settings (Play speed/pitch, Focus, Gapless, Fade-in/out, Decoder, Equalizer, Mute guards)
+  const [audioSettings, setAudioSettings] = useState<AudioEngineSettings>(() =>
+    loadAudioEngineSettings()
+  );
+  const audioSettingsRef = useRef<AudioEngineSettings>(audioSettings);
+  audioSettingsRef.current = audioSettings;
+  const nativeSystemMutedRef = useRef(false);
+  const focusDuckRef = useRef(false);
+  const pausedByMuteRef = useRef(false);
+  const pausedByFocusRef = useRef(false);
+  const fadeRafRef = useRef<number | null>(null);
+  const fadingOutRef = useRef(false);
+  const gaplessPreloadRef = useRef<{
+    trackId: string;
+    srcUrl: string;
+    isObjectUrl: boolean;
+  } | null>(null);
+  const gaplessPreloadingIdRef = useRef<string | null>(null);
+  const gaplessTriggeredIdRef = useRef<string | null>(null);
 
   // Concurrent Background Ambience Song Engine (mixes underneath audiobooks or any audio)
   const ambientAudioRef = useRef<HTMLAudioElement | null>(null);
@@ -987,167 +1037,195 @@ export default function App() {
     };
 
     void (async () => {
-      const [
-        perms,
-        records,
-        pls,
-        wps,
-        wpCfg,
-        pdfs,
-        pdfTheme,
-        uniImgs,
-        links,
-        customReaders,
-        activeReaderId,
-        savedHandle,
-        fallbackFiles,
-        cachedSnapshot,
-        gestureCfg,
-        savedTtsUrl,
-      ] = await Promise.all([
-        safeLoad(loadPermissions, DEFAULT_PERMISSIONS),
-        safeLoad(loadAllTrackRecords, {}),
-        safeLoad(loadPlaylists, []),
-        safeLoad(loadWallpapers, []),
-        safeLoad(loadWallpaperConfig, DEFAULT_WALLPAPER_CONFIG),
-        safeLoad(loadPdfStates, {}),
-        safeLoad(loadActivePdfTheme, DEFAULT_PDF_THEME),
-        safeLoad(loadUniverseImages, {}),
-        safeLoad(loadSavedLinks, []),
-        safeLoad(loadCustomVoiceReaders, []),
-        safeLoad(loadActiveVoiceReaderId, 'builtin:kore-audiobook'),
-        safeLoad(loadRootDirectoryHandle, null),
-        safeLoad(loadFallbackFiles, []),
-        safeLoad(loadCachedLibrarySnapshot, null),
-        safeLoad(loadGestureLockSettings, DEFAULT_GESTURE_LOCK_SETTINGS),
-        safeLoad(loadTtsServerUrl, ''),
-      ]);
+      try {
+        // Kick off heavy blob stores right away so they load in parallel without blocking the song list
+        const recordsPromise = safeLoad(loadAllTrackRecords, {});
+        const wallpapersPromise = safeLoad(loadWallpapers, []);
+        const pdfStatesPromise = safeLoad(loadPdfStates, {});
+        const uniImgsPromise = safeLoad(loadUniverseImages, {});
+        const customReadersPromise = safeLoad(loadCustomVoiceReaders, []);
+        const fallbackFilesPromise = safeLoad(loadFallbackFiles, []);
 
-      if (cancelled) return;
-      trackRecordsRef.current = records;
-      setPermissions(perms);
-      setTrackRecords(records);
-      playlistsHydratedRef.current = true;
-      setPlaylists(pls);
-      setWallpapers(wps);
-      setWallpaperConfig(wpCfg);
-      setPdfStates(pdfs);
-      setActivePdfTheme(pdfTheme);
-      setUniverseImages(uniImgs);
-      setSavedLinks(links);
-      setCustomVoiceReaders(customReaders);
-      setActiveVoiceReaderId(activeReaderId);
-      setGestureLockSettings(gestureCfg);
-      setTtsServerUrl(savedTtsUrl);
+        // Phase 1: Lightweight metadata & cached song list (<25ms)
+        const [
+          perms,
+          pls,
+          wpCfg,
+          pdfTheme,
+          links,
+          activeReaderId,
+          savedHandle,
+          cachedSnapshot,
+          gestureCfg,
+          savedTtsUrl,
+        ] = await Promise.all([
+          safeLoad(loadPermissions, DEFAULT_PERMISSIONS),
+          safeLoad(loadPlaylists, []),
+          safeLoad(loadWallpaperConfig, DEFAULT_WALLPAPER_CONFIG),
+          safeLoad(loadActivePdfTheme, DEFAULT_PDF_THEME),
+          safeLoad(loadSavedLinks, []),
+          safeLoad(loadActiveVoiceReaderId, 'builtin:kore-audiobook'),
+          safeLoad(loadRootDirectoryHandle, null),
+          safeLoad(loadCachedLibrarySnapshot, null),
+          safeLoad(loadGestureLockSettings, DEFAULT_GESTURE_LOCK_SETTINGS),
+          safeLoad(loadTtsServerUrl, ''),
+        ]);
 
-      const fallbackConverted =
-        fallbackFiles.length > 0 ? fallbackRecordsToEntries(fallbackFiles) : null;
-      const fallbackEntryList = fallbackConverted?.entries || [];
-      const fallbackFolderList = fallbackConverted?.folders || [];
-
-      // 1. Instant hydration from cached snapshot + saved uploads (<30ms — never re-uploads on launch)
-      const cachedEntries = (cachedSnapshot?.entries || []).filter((e) => e.category !== 'video');
-      const cachedFolders = cachedSnapshot?.folders || [];
-      if (cachedEntries.length > 0 || fallbackEntryList.length > 0) {
-        const instantEntries = mergeAndSortEntries(cachedEntries, fallbackEntryList);
-        const instantFolders = Array.from(
-          new Set([...cachedFolders, ...fallbackFolderList])
-        ).sort(compareFolderPaths);
-        setEntries(instantEntries);
-        setFolders(instantFolders);
-        if (cachedSnapshot?.source === 'native' && cachedEntries.length > 0) {
-          setNativeStorageConnected(true);
-        }
-      }
-
-      // 2. Quiet background delta sync on Android Internal Storage (songs only — never auto-uploads videos)
-      let hydratedFromFs = false;
-      if (isNativeAndroidStorageAvailable()) {
-        const permStatus = await checkNativeStoragePermissions();
         if (cancelled) return;
+        setPermissions(perms);
+        playlistsHydratedRef.current = true;
+        setPlaylists(pls);
+        setWallpaperConfig(wpCfg);
+        setActivePdfTheme(pdfTheme);
+        setSavedLinks(links);
+        setActiveVoiceReaderId(activeReaderId);
+        setGestureLockSettings(gestureCfg);
+        setTtsServerUrl(savedTtsUrl);
 
-        const effectiveOverlay = Boolean(perms.displayOverOtherApps && permStatus.overlayGranted);
-        if (
-          permStatus.allFilesGranted !== perms.allFilesAccess ||
-          permStatus.granted !== perms.musicAndAudio ||
-          effectiveOverlay !== perms.displayOverOtherApps
-        ) {
-          const syncedPerms: PermissionState = {
-            ...perms,
-            musicAndAudio: permStatus.granted || perms.musicAndAudio,
-            allFilesAccess: permStatus.allFilesGranted || perms.allFilesAccess,
-            displayOverOtherApps: effectiveOverlay,
-          };
-          setPermissions(syncedPerms);
-          void savePermissions(syncedPerms);
-        }
-        void setNativeFloatingOverlay(effectiveOverlay);
-
-        if (permStatus.granted || permStatus.allFilesGranted) {
-          setNativeStorageConnected(true);
-          if (cachedEntries.length > 0) {
-            await new Promise((r) => setTimeout(r, 1400));
-            if (cancelled) return;
+        // 1. Instant hydration from lightweight cached snapshot
+        const cachedEntries = (cachedSnapshot?.entries || []).filter((e) => e.category !== 'video');
+        const cachedFolders = cachedSnapshot?.folders || [];
+        if (cachedEntries.length > 0) {
+          const instantEntries = mergeAndSortEntries(cachedEntries, []);
+          const instantFolders = Array.from(new Set(cachedFolders)).sort(compareFolderPaths);
+          setEntries(instantEntries);
+          setFolders(instantFolders);
+          if (cachedSnapshot?.source === 'native') {
+            setNativeStorageConnected(true);
           }
-          const nativeScan = await scanNativeInternalStorage({ includeVideos: false });
-          if (!cancelled && nativeScan) {
-            const combined = mergeAndSortEntries(nativeScan.entries, fallbackEntryList);
-            const combinedFolders = Array.from(
-              new Set([...nativeScan.folders, ...fallbackFolderList])
-            ).sort(compareFolderPaths);
+          setLibraryHydrating(false);
+        }
+
+        // Phase 2: Hydrate heavy blobs (cover art, wallpapers, PDF state, saved uploads)
+        const [records, wps, pdfs, uniImgs, customReaders, fallbackFiles] = await Promise.all([
+          recordsPromise,
+          wallpapersPromise,
+          pdfStatesPromise,
+          uniImgsPromise,
+          customReadersPromise,
+          fallbackFilesPromise,
+        ]);
+
+        if (cancelled) return;
+        trackRecordsRef.current = records;
+        setTrackRecords(records);
+        setWallpapers(wps);
+        setPdfStates(pdfs);
+        setUniverseImages(uniImgs);
+        setCustomVoiceReaders(customReaders);
+
+        const fallbackConverted =
+          fallbackFiles.length > 0 ? fallbackRecordsToEntries(fallbackFiles) : null;
+        const fallbackEntryList = fallbackConverted?.entries || [];
+        const fallbackFolderList = fallbackConverted?.folders || [];
+
+        if (fallbackEntryList.length > 0) {
+          const combined = mergeAndSortEntries(cachedEntries, fallbackEntryList);
+          const combinedFolders = Array.from(
+            new Set([...cachedFolders, ...fallbackFolderList])
+          ).sort(compareFolderPaths);
+          setEntries((prev) => {
+            const prevSig = prev.map((e) => `${e.id}:${e.size}:${e.lastModified}`).join('|');
             const nextSig = combined.map((e) => `${e.id}:${e.size}:${e.lastModified}`).join('|');
-            const nextFolderSig = combinedFolders.join('|');
-            let changed = false;
-            setEntries((prev) => {
-              const prevSig = prev.map((e) => `${e.id}:${e.size}:${e.lastModified}`).join('|');
-              if (prevSig === nextSig) return prev;
-              changed = true;
-              return combined;
-            });
-            setFolders((prev) => (prev.join('|') === nextFolderSig ? prev : combinedFolders));
-            hydratedFromFs = true;
-            if (changed || cachedEntries.length === 0) {
-              void saveCachedLibrarySnapshot(
-                nativeScan.entries,
-                nativeScan.folders,
-                'native',
-                nativeScan.rootName
-              );
-            }
-          }
+            return prevSig === nextSig ? prev : combined;
+          });
+          setFolders(combinedFolders);
+          setLibraryHydrating(false);
         }
-      }
 
-      if (!hydratedFromFs && savedHandle) {
-        setRootHandle(savedHandle);
-        try {
-          const perm = await queryDirectoryPermissionState(savedHandle, 'readwrite');
-          const readPerm =
-            perm === 'granted'
-              ? 'granted'
-              : await queryDirectoryPermissionState(savedHandle, 'read');
-          if (readPerm === 'granted') {
-            const scanned = await scanDirectoryHandle(savedHandle);
-            if (!cancelled) {
-              const nonVideoScanned = scanned.entries.filter((e) => e.category !== 'video');
-              const combined = mergeAndSortEntries(nonVideoScanned, fallbackEntryList);
+        // 2. Quiet background delta sync on Android Internal Storage (songs only — never auto-uploads videos)
+        let hydratedFromFs = false;
+        if (isNativeAndroidStorageAvailable()) {
+          const permStatus = await checkNativeStoragePermissions();
+          if (cancelled) return;
+
+          const effectiveOverlay = Boolean(perms.displayOverOtherApps && permStatus.overlayGranted);
+          if (
+            permStatus.allFilesGranted !== perms.allFilesAccess ||
+            permStatus.granted !== perms.musicAndAudio ||
+            effectiveOverlay !== perms.displayOverOtherApps
+          ) {
+            const syncedPerms: PermissionState = {
+              ...perms,
+              musicAndAudio: permStatus.granted || perms.musicAndAudio,
+              allFilesAccess: permStatus.allFilesGranted || perms.allFilesAccess,
+              displayOverOtherApps: effectiveOverlay,
+            };
+            setPermissions(syncedPerms);
+            void savePermissions(syncedPerms);
+          }
+          void setNativeFloatingOverlay(effectiveOverlay);
+
+          if (permStatus.granted || permStatus.allFilesGranted) {
+            setNativeStorageConnected(true);
+            if (cachedEntries.length > 0) {
+              await new Promise((r) => setTimeout(r, 1400));
+              if (cancelled) return;
+            }
+            const nativeScan = await scanNativeInternalStorage({ includeVideos: false });
+            if (!cancelled && nativeScan) {
+              const combined = mergeAndSortEntries(nativeScan.entries, fallbackEntryList);
               const combinedFolders = Array.from(
-                new Set([...scanned.folders, ...fallbackFolderList])
+                new Set([...nativeScan.folders, ...fallbackFolderList])
               ).sort(compareFolderPaths);
+              const nextSig = combined.map((e) => `${e.id}:${e.size}:${e.lastModified}`).join('|');
+              const nextFolderSig = combinedFolders.join('|');
+              let changed = false;
               setEntries((prev) => {
                 const prevSig = prev.map((e) => `${e.id}:${e.size}:${e.lastModified}`).join('|');
-                const nextSig = combined.map((e) => `${e.id}:${e.size}:${e.lastModified}`).join('|');
-                return prevSig === nextSig ? prev : combined;
+                if (prevSig === nextSig) return prev;
+                changed = true;
+                return combined;
               });
-              setFolders(combinedFolders);
-              setNeedsReconnect(false);
-              void saveCachedLibrarySnapshot(nonVideoScanned, scanned.folders, 'fs', savedHandle.name);
+              setFolders((prev) => (prev.join('|') === nextFolderSig ? prev : combinedFolders));
+              hydratedFromFs = true;
+              if (changed || cachedEntries.length === 0) {
+                void saveCachedLibrarySnapshot(
+                  nativeScan.entries,
+                  nativeScan.folders,
+                  'native',
+                  nativeScan.rootName
+                );
+              }
             }
-          } else {
+          }
+        }
+
+        if (!hydratedFromFs && savedHandle) {
+          setRootHandle(savedHandle);
+          try {
+            const perm = await queryDirectoryPermissionState(savedHandle, 'readwrite');
+            const readPerm =
+              perm === 'granted'
+                ? 'granted'
+                : await queryDirectoryPermissionState(savedHandle, 'read');
+            if (readPerm === 'granted') {
+              const scanned = await scanDirectoryHandle(savedHandle);
+              if (!cancelled) {
+                const nonVideoScanned = scanned.entries.filter((e) => e.category !== 'video');
+                const combined = mergeAndSortEntries(nonVideoScanned, fallbackEntryList);
+                const combinedFolders = Array.from(
+                  new Set([...scanned.folders, ...fallbackFolderList])
+                ).sort(compareFolderPaths);
+                setEntries((prev) => {
+                  const prevSig = prev.map((e) => `${e.id}:${e.size}:${e.lastModified}`).join('|');
+                  const nextSig = combined.map((e) => `${e.id}:${e.size}:${e.lastModified}`).join('|');
+                  return prevSig === nextSig ? prev : combined;
+                });
+                setFolders(combinedFolders);
+                setNeedsReconnect(false);
+                void saveCachedLibrarySnapshot(nonVideoScanned, scanned.folders, 'fs', savedHandle.name);
+              }
+            } else {
+              setNeedsReconnect(true);
+            }
+          } catch {
             setNeedsReconnect(true);
           }
-        } catch {
-          setNeedsReconnect(true);
+        }
+      } finally {
+        if (!cancelled) {
+          setLibraryHydrating(false);
         }
       }
     })();
@@ -2638,19 +2716,211 @@ export default function App() {
     [showToast]
   );
 
+  const cancelVolumeFade = useCallback(() => {
+    if (fadeRafRef.current !== null) {
+      cancelAnimationFrame(fadeRafRef.current);
+      fadeRafRef.current = null;
+    }
+    fadingOutRef.current = false;
+  }, []);
+
+  const getTargetPlaybackVolume = useCallback(() => {
+    const base = Math.min(1, Math.max(0, volumeRef.current));
+    return focusDuckRef.current ? base * 0.25 : base;
+  }, []);
+
+  const isAudioEffectivelyMuted = useCallback(() => {
+    return volumeRef.current <= 0.001 || nativeSystemMutedRef.current;
+  }, []);
+
+  const animateAudioVolume = useCallback(
+    (fromVol: number, toVol: number, durationMs: number, onComplete?: () => void) => {
+      cancelVolumeFade();
+      const audio = audioRef.current;
+      if (!audio) {
+        onComplete?.();
+        return;
+      }
+      const clampedFrom = Math.min(1, Math.max(0, fromVol));
+      const clampedTo = Math.min(1, Math.max(0, toVol));
+      if (durationMs <= 30 || Math.abs(clampedFrom - clampedTo) < 0.005) {
+        audio.volume = clampedTo;
+        onComplete?.();
+        return;
+      }
+
+      audio.volume = clampedFrom;
+      const startTime = performance.now();
+      const step = (now: number) => {
+        const currentAudio = audioRef.current;
+        if (!currentAudio) {
+          fadeRafRef.current = null;
+          fadingOutRef.current = false;
+          return;
+        }
+        const elapsed = now - startTime;
+        const progress = Math.min(1, Math.max(0, elapsed / durationMs));
+        currentAudio.volume = clampedFrom + (clampedTo - clampedFrom) * progress;
+        if (progress < 1) {
+          fadeRafRef.current = requestAnimationFrame(step);
+        } else {
+          fadeRafRef.current = null;
+          fadingOutRef.current = false;
+          onComplete?.();
+        }
+      };
+      fadeRafRef.current = requestAnimationFrame(step);
+    },
+    [cancelVolumeFade]
+  );
+
+  const playAudioWithFade = useCallback(
+    async (options?: { skipFadeIn?: boolean }) => {
+      const audio = audioRef.current;
+      if (!audio) return;
+      if (audioSettingsRef.current.disallowPlayAtZeroVolume && isAudioEffectivelyMuted()) {
+        showToast('Volume is 0 — raise volume to play');
+        return;
+      }
+      pausedByMuteRef.current = false;
+      pausedByFocusRef.current = false;
+      const wasFadingOut = fadingOutRef.current;
+      cancelVolumeFade();
+      resumeAudioDspIfAttached(audio);
+      syncAudioDsp(audio, audioSettingsRef.current);
+
+      const targetVol = getTargetPlaybackVolume();
+      const fadeInMs =
+        options?.skipFadeIn || !audioSettingsRef.current.fadeInEnabled
+          ? 0
+          : audioSettingsRef.current.fadeInMs;
+      const startVol = wasFadingOut
+        ? Math.min(targetVol, audio.volume)
+        : fadeInMs > 0 && targetVol > 0
+          ? 0
+          : targetVol;
+
+      audio.volume = startVol;
+      await audio.play();
+      if (fadeInMs > 0 && targetVol > startVol) {
+        animateAudioVolume(startVol, targetVol, fadeInMs);
+      } else {
+        audio.volume = targetVol;
+      }
+    },
+    [animateAudioVolume, cancelVolumeFade, getTargetPlaybackVolume, isAudioEffectivelyMuted, showToast]
+  );
+
+  const pauseAudioWithFade = useCallback(
+    (options?: { immediate?: boolean }) => {
+      const audio = audioRef.current;
+      if (!audio || audio.paused) return;
+      const fadeOutMs =
+        options?.immediate || !audioSettingsRef.current.fadeOutEnabled
+          ? 0
+          : audioSettingsRef.current.fadeOutMs;
+      if (fadeOutMs <= 30 || audio.volume <= 0.01) {
+        cancelVolumeFade();
+        audio.pause();
+        audio.volume = getTargetPlaybackVolume();
+        return;
+      }
+      const startVol = audio.volume;
+      animateAudioVolume(startVol, 0, fadeOutMs, () => {
+        const currentAudio = audioRef.current;
+        if (currentAudio && !currentAudio.paused) {
+          currentAudio.pause();
+        }
+        if (currentAudio) {
+          currentAudio.volume = getTargetPlaybackVolume();
+        }
+      });
+      // animateAudioVolume calls cancelVolumeFade() before scheduling; mark fade-out active
+      fadingOutRef.current = true;
+    },
+    [animateAudioVolume, cancelVolumeFade, getTargetPlaybackVolume]
+  );
+
+  const handleUpdateAudioSettings = useCallback(
+    (next: AudioEngineSettings) => {
+      audioSettingsRef.current = next;
+      setAudioSettings(next);
+      saveAudioEngineSettings(next);
+      syncAudioDsp(audioRef.current, next);
+      void setNativeAudioFocusConfig(next.audioFocusLevel, Boolean(audioRef.current && !audioRef.current.paused));
+    },
+    []
+  );
+
+  useEffect(() => {
+    syncAudioDsp(audioRef.current, audioSettings);
+    void setNativeAudioFocusConfig(audioSettings.audioFocusLevel, isPlaying);
+  }, [audioSettings, isPlaying]);
+
+  useEffect(() => {
+    return () => {
+      cancelVolumeFade();
+      const pre = gaplessPreloadRef.current;
+      if (pre?.isObjectUrl) {
+        URL.revokeObjectURL(pre.srcUrl);
+      }
+      gaplessPreloadRef.current = null;
+    };
+  }, [cancelVolumeFade]);
+
+  // Monitor Android hardware media volume so mute/unmute guards work with physical volume buttons
+  useEffect(() => {
+    if (!isNativeAndroidStorageAvailable()) return;
+    let active = true;
+    void getNativeSystemVolume().then((info) => {
+      if (active && info.available) {
+        nativeSystemMutedRef.current = info.isMuted;
+      }
+    });
+    const unsubscribe = subscribeNativeSystemVolume((info) => {
+      if (!active) return;
+      nativeSystemMutedRef.current = info.isMuted;
+      const mutedNow = volumeRef.current <= 0.001 || info.isMuted;
+      const audio = audioRef.current;
+      if (mutedNow) {
+        if (audioSettingsRef.current.pauseWhenMuted && audio && !audio.paused) {
+          pausedByMuteRef.current = true;
+          pauseAudioWithFade({ immediate: true });
+        }
+      } else if (audioSettingsRef.current.resumeWhenUnmuted && pausedByMuteRef.current) {
+        if (audio && audio.paused && currentTrackIdRef.current) {
+          pausedByMuteRef.current = false;
+          void playAudioWithFade();
+        }
+      }
+    });
+    return () => {
+      active = false;
+      unsubscribe();
+    };
+  }, [pauseAudioWithFade, playAudioWithFade]);
+
   // Audio playback controls — instant streaming playback & universal offline codec fallback
   const playTrackById = useCallback(
     async (
       trackId: string,
       queueListIds?: string[],
-      options?: { startAtSec?: number; restart?: boolean }
+      options?: { startAtSec?: number; restart?: boolean; gaplessAdvance?: boolean }
     ) => {
       const target = audioEntries.find((e) => e.id === trackId);
       if (!target) return;
 
+      if (audioSettingsRef.current.disallowPlayAtZeroVolume && isAudioEffectivelyMuted()) {
+        showToast('Volume is 0 — raise volume to play');
+        return;
+      }
+
       const mySeq = ++playSeqRef.current;
       universalAudioAbortRef.current?.abort();
       universalAudioAbortRef.current = null;
+      gaplessTriggeredIdRef.current = null;
+      pausedByMuteRef.current = false;
+      pausedByFocusRef.current = false;
 
       // Save outgoing audiobook progress before switching tracks
       if (currentTrackIdRef.current && audioRef.current) {
@@ -2667,59 +2937,83 @@ export default function App() {
         setQueueIds((prev) => [...prev, trackId]);
       }
 
-      const needsUniversalFirst = shouldPreferUniversalAudioDecode(target);
+      const ext = getExtension(target.name);
+      const decoderChoice = audioSettingsRef.current.decoder;
+      const needsUniversalFirst =
+        decoderChoice === 'ffmpeg'
+          ? true
+          : decoderChoice === 'system'
+            ? isTrackerModuleExtension(ext) || isMidiExtension(ext)
+            : shouldPreferUniversalAudioDecode(target);
+
       let srcUrl: string | null = null;
       let resolvedFileDirect: File | null = null;
       let universalDecoded: Awaited<ReturnType<typeof prepareUniversalAudioPlayback>> | null = null;
+      let usedPreload = false;
 
-      if (needsUniversalFirst) {
-        universalAudioAttemptedRef.current.add(trackId);
-        const ac = new AbortController();
-        universalAudioAbortRef.current = ac;
-        const toastTimer = window.setTimeout(() => {
-          if (playSeqRef.current === mySeq && !ac.signal.aborted) {
-            showToast('Decoding audio format...');
-          }
-        }, 350);
-        try {
-          universalDecoded = await prepareUniversalAudioPlayback(target, { signal: ac.signal });
-        } catch (err) {
-          window.clearTimeout(toastTimer);
-          if (
-            ac.signal.aborted ||
-            (err instanceof DOMException && err.name === 'AbortError') ||
-            playSeqRef.current !== mySeq
-          ) {
+      if (gaplessPreloadRef.current?.trackId === trackId) {
+        srcUrl = gaplessPreloadRef.current.srcUrl;
+        usedPreload = true;
+        gaplessPreloadRef.current = null;
+      } else if (gaplessPreloadRef.current) {
+        if (gaplessPreloadRef.current.isObjectUrl) {
+          URL.revokeObjectURL(gaplessPreloadRef.current.srcUrl);
+        }
+        gaplessPreloadRef.current = null;
+      }
+
+      if (!usedPreload) {
+        if (needsUniversalFirst) {
+          universalAudioAttemptedRef.current.add(trackId);
+          const ac = new AbortController();
+          universalAudioAbortRef.current = ac;
+          const toastTimer = window.setTimeout(() => {
+            if (playSeqRef.current === mySeq && !ac.signal.aborted) {
+              showToast('Decoding audio format...');
+            }
+          }, 350);
+          try {
+            universalDecoded = await prepareUniversalAudioPlayback(target, { signal: ac.signal });
+          } catch (err) {
+            window.clearTimeout(toastTimer);
+            if (
+              ac.signal.aborted ||
+              (err instanceof DOMException && err.name === 'AbortError') ||
+              playSeqRef.current !== mySeq
+            ) {
+              return;
+            }
+            showToast(err instanceof Error ? err.message : 'Unable to decode audio file.');
+            setIsPlaying(false);
             return;
           }
-          showToast(err instanceof Error ? err.message : 'Unable to decode audio file.');
-          setIsPlaying(false);
-          return;
+          window.clearTimeout(toastTimer);
+          if (ac.signal.aborted || playSeqRef.current !== mySeq) return;
+          srcUrl = URL.createObjectURL(universalDecoded.blob);
+        } else if (target.nativeUrl) {
+          // Stream directly from Android storage URL in 0ms without downloading multi-MB blobs
+          srcUrl = target.nativeUrl;
+        } else if (target.file) {
+          resolvedFileDirect = target.file;
+          srcUrl = URL.createObjectURL(target.file);
+        } else {
+          resolvedFileDirect = await resolveEntryFile(target);
+          if (playSeqRef.current !== mySeq) return;
+          if (!resolvedFileDirect) {
+            showToast('Unable to read audio file.');
+            return;
+          }
+          srcUrl = URL.createObjectURL(resolvedFileDirect);
         }
-        window.clearTimeout(toastTimer);
-        if (ac.signal.aborted || playSeqRef.current !== mySeq) return;
-        srcUrl = URL.createObjectURL(universalDecoded.blob);
-      } else if (target.nativeUrl) {
-        // Stream directly from Android storage URL in 0ms without downloading multi-MB blobs
-        srcUrl = target.nativeUrl;
-      } else if (target.file) {
-        resolvedFileDirect = target.file;
-        srcUrl = URL.createObjectURL(target.file);
-      } else {
-        resolvedFileDirect = await resolveEntryFile(target);
-        if (playSeqRef.current !== mySeq) return;
-        if (!resolvedFileDirect) {
-          showToast('Unable to read audio file.');
-          return;
-        }
-        srcUrl = URL.createObjectURL(resolvedFileDirect);
       }
+
+      if (!srcUrl) return;
 
       if (!audioRef.current) {
         audioRef.current = new Audio();
       }
       const audio = audioRef.current;
-      if (currentObjectUrlRef.current) {
+      if (currentObjectUrlRef.current && currentObjectUrlRef.current !== srcUrl) {
         URL.revokeObjectURL(currentObjectUrlRef.current);
         currentObjectUrlRef.current = null;
       }
@@ -2748,9 +3042,12 @@ export default function App() {
       }
       pendingSeekRef.current = resumeTarget;
 
+      const activeSpeed = isBook ? audiobookSpeed : audioSettingsRef.current.playbackSpeed;
       audio.src = srcUrl;
-      audio.volume = volume;
-      audio.playbackRate = isBook ? audiobookSpeed : 1;
+      audio.playbackRate = activeSpeed;
+      if ('preservesPitch' in audio) {
+        audio.preservesPitch = audioSettingsRef.current.preservePitch;
+      }
       setCurrentTrackId(trackId);
       setDuration(knownDur > 0 ? knownDur : 0);
       setCurrentTime(resumeTarget ?? 0);
@@ -2762,9 +3059,11 @@ export default function App() {
       const immediateAlbum =
         prev?.album || universalDecoded?.album || target.folderPath.split('/').pop() || '';
       const cachedArt = getCachedLockScreenArtworkDataUrl(prev?.coverBlob);
+      const decoderModeCode: 'HW' | 'SW' =
+        audioSettingsRef.current.decoder === 'ffmpeg' ? 'SW' : 'HW';
       void configureNativeMediaController({
-        preferHardwareDecoder: true,
-        decoderMode: 'HW',
+        preferHardwareDecoder: decoderModeCode === 'HW',
+        decoderMode: decoderModeCode,
         isVideo: false,
         title: immediateTitle,
       });
@@ -2780,12 +3079,12 @@ export default function App() {
         isFavorite: Boolean(prev?.isFavorite),
         durationSec: knownDur,
         positionSec: resumeTarget ?? 0,
-        playbackRate: isBook ? audiobookSpeed : 1,
+        playbackRate: activeSpeed,
         artworkDataUrl: cachedArt,
       });
 
       try {
-        await audio.play();
+        await playAudioWithFade({ skipFadeIn: Boolean(options?.gaplessAdvance) });
         if (playSeqRef.current !== mySeq) return;
         if (pendingSeekRef.current !== null && audio.readyState >= 1) {
           audio.currentTime = pendingSeekRef.current;
@@ -2926,52 +3225,64 @@ export default function App() {
     [
       audioEntries,
       queueIds,
-      volume,
       audiobookSpeed,
       showToast,
       persistAudiobookProgress,
       fallbackUniversalDecodeTrack,
+      isAudioEffectivelyMuted,
+      playAudioWithFade,
     ]
   );
   const playTrackByIdRef = useRef(playTrackById);
   playTrackByIdRef.current = playTrackById;
 
-  // Sync HTMLAudioElement playbackRate whenever audiobook speed or current track changes
+  // Sync HTMLAudioElement playbackRate & preservesPitch whenever speed/pitch or current track changes
   useEffect(() => {
     const audio = audioRef.current;
     if (!audio) return;
     const isBook = Boolean(currentTrackId && trackRecords[currentTrackId]?.isAudiobook);
-    audio.playbackRate = isBook ? audiobookSpeed : 1;
+    audio.playbackRate = isBook ? audiobookSpeed : audioSettings.playbackSpeed;
     if ('preservesPitch' in audio) {
-      audio.preservesPitch = true;
+      audio.preservesPitch = audioSettings.preservePitch;
     }
-  }, [currentTrackId, trackRecords, audiobookSpeed]);
+  }, [
+    currentTrackId,
+    trackRecords,
+    audiobookSpeed,
+    audioSettings.playbackSpeed,
+    audioSettings.preservePitch,
+  ]);
 
-  const handleNextTrack = useCallback(() => {
-    if (queueIds.length === 0) return;
-    if (repeatMode === 'one' && currentTrackId) {
-      if (audioRef.current) {
-        audioRef.current.currentTime = 0;
-        void audioRef.current.play();
+  const handleNextTrack = useCallback(
+    (options?: { gaplessAdvance?: boolean }) => {
+      if (queueIds.length === 0) return;
+      if (repeatMode === 'one' && currentTrackId) {
+        if (audioRef.current) {
+          audioRef.current.currentTime = 0;
+          void playAudioWithFade({ skipFadeIn: options?.gaplessAdvance });
+        }
+        return;
       }
-      return;
-    }
-    if (shuffle && queueIds.length > 1) {
-      const others = queueIds.filter((id) => id !== currentTrackId);
-      const nextId = others[Math.floor(Math.random() * others.length)];
-      void playTrackById(nextId);
-      return;
-    }
-    const idx = currentTrackId ? queueIds.indexOf(currentTrackId) : -1;
-    const nextIdx = idx + 1;
-    if (nextIdx < queueIds.length) {
-      void playTrackById(queueIds[nextIdx]);
-    } else if (repeatMode === 'all' && queueIds.length > 0) {
-      void playTrackById(queueIds[0]);
-    } else {
-      setIsPlaying(false);
-    }
-  }, [queueIds, currentTrackId, shuffle, repeatMode, playTrackById]);
+      if (shuffle && queueIds.length > 1) {
+        const others = queueIds.filter((id) => id !== currentTrackId);
+        const nextId = others[Math.floor(Math.random() * others.length)];
+        void playTrackById(nextId, undefined, { gaplessAdvance: options?.gaplessAdvance });
+        return;
+      }
+      const idx = currentTrackId ? queueIds.indexOf(currentTrackId) : -1;
+      const nextIdx = idx + 1;
+      if (nextIdx < queueIds.length) {
+        void playTrackById(queueIds[nextIdx], undefined, {
+          gaplessAdvance: options?.gaplessAdvance,
+        });
+      } else if (repeatMode === 'all' && queueIds.length > 0) {
+        void playTrackById(queueIds[0], undefined, { gaplessAdvance: options?.gaplessAdvance });
+      } else {
+        setIsPlaying(false);
+      }
+    },
+    [queueIds, currentTrackId, shuffle, repeatMode, playTrackById, playAudioWithFade]
+  );
 
   const handlePrevTrack = useCallback(() => {
     if (audioRef.current && audioRef.current.currentTime > 3) {
@@ -2984,6 +3295,63 @@ export default function App() {
     void playTrackById(queueIds[prevIdx]);
   }, [queueIds, currentTrackId, playTrackById]);
 
+  const preloadNextForGapless = useCallback(
+    async (activeId: string) => {
+      if (!audioSettingsRef.current.gaplessPlayback || shuffle || repeatMode === 'one') return;
+      const idx = queueIds.indexOf(activeId);
+      const nextIdx = idx + 1;
+      const nextId =
+        nextIdx < queueIds.length
+          ? queueIds[nextIdx]
+          : repeatMode === 'all' && queueIds.length > 0
+            ? queueIds[0]
+            : null;
+      if (!nextId || nextId === activeId) return;
+      if (gaplessPreloadRef.current?.trackId === nextId) return;
+      if (gaplessPreloadingIdRef.current === nextId) return;
+
+      const entry = audioEntriesRef.current.find((e) => e.id === nextId);
+      if (!entry) return;
+      const ext = getExtension(entry.name);
+      const dec = audioSettingsRef.current.decoder;
+      const needsUni =
+        dec === 'ffmpeg'
+          ? true
+          : dec === 'system'
+            ? isTrackerModuleExtension(ext) || isMidiExtension(ext)
+            : shouldPreferUniversalAudioDecode(entry);
+      if (needsUni) return; // Don't steal main thread decoding while playing
+
+      gaplessPreloadingIdRef.current = nextId;
+      try {
+        let url: string | null = null;
+        let isObj = false;
+        if (entry.nativeUrl) {
+          url = entry.nativeUrl;
+        } else if (entry.file) {
+          url = URL.createObjectURL(entry.file);
+          isObj = true;
+        } else {
+          const f = await resolveEntryFile(entry);
+          if (f) {
+            url = URL.createObjectURL(f);
+            isObj = true;
+          }
+        }
+        if (!url) return;
+        if (gaplessPreloadRef.current?.isObjectUrl) {
+          URL.revokeObjectURL(gaplessPreloadRef.current.srcUrl);
+        }
+        gaplessPreloadRef.current = { trackId: nextId, srcUrl: url, isObjectUrl: isObj };
+      } finally {
+        if (gaplessPreloadingIdRef.current === nextId) {
+          gaplessPreloadingIdRef.current = null;
+        }
+      }
+    },
+    [queueIds, repeatMode, shuffle]
+  );
+
   // Attach HTMLAudioElement listeners
   const lastMediaPosSyncRef = useRef(0);
   useEffect(() => {
@@ -2995,21 +3363,34 @@ export default function App() {
       setCurrentTime(pos);
       const now = Date.now();
       const dur = Number.isFinite(audio.duration) ? audio.duration : 0;
+      const activeId = currentTrackIdRef.current;
+      const isBook = Boolean(activeId && trackRecordsRef.current[activeId]?.isAudiobook);
+      const activeSpeed = isBook ? audiobookSpeed : audioSettingsRef.current.playbackSpeed;
+
       if (now - lastMediaPosSyncRef.current >= 950) {
         lastMediaPosSyncRef.current = now;
-        const isBook = Boolean(
-          currentTrackIdRef.current && trackRecordsRef.current[currentTrackIdRef.current]?.isAudiobook
-        );
-        updateAndroidMediaPosition(
-          dur,
-          pos,
-          !audio.paused,
-          isBook ? audiobookSpeed : 1
-        );
+        updateAndroidMediaPosition(dur, pos, !audio.paused, activeSpeed);
       }
-      if (currentTrackIdRef.current && now - lastProgressSavedAtRef.current >= 3000) {
+      if (activeId && now - lastProgressSavedAtRef.current >= 3000) {
         lastProgressSavedAtRef.current = now;
-        persistAudiobookProgress(currentTrackIdRef.current, pos, dur);
+        persistAudiobookProgress(activeId, pos, dur);
+      }
+
+      // Gapless preload & near-zero-gap transition
+      if (activeId && dur > 1.5 && audioSettingsRef.current.gaplessPlayback && !audio.paused) {
+        const remaining = dur - pos;
+        if (remaining <= 10) {
+          void preloadNextForGapless(activeId);
+        }
+        if (
+          remaining <= 0.055 &&
+          remaining >= 0 &&
+          gaplessTriggeredIdRef.current !== activeId
+        ) {
+          gaplessTriggeredIdRef.current = activeId;
+          persistAudiobookProgress(activeId, dur, dur, true);
+          handleNextTrack({ gaplessAdvance: true });
+        }
       }
     };
     const onDur = () => {
@@ -3049,7 +3430,7 @@ export default function App() {
         dur,
         audio.currentTime || 0,
         !audio.paused,
-        isBook ? audiobookSpeed : 1
+        isBook ? audiobookSpeed : audioSettingsRef.current.playbackSpeed
       );
     };
     const onPlay = () => {
@@ -3062,7 +3443,7 @@ export default function App() {
         dur,
         audio.currentTime || 0,
         true,
-        isBook ? audiobookSpeed : 1
+        isBook ? audiobookSpeed : audioSettingsRef.current.playbackSpeed
       );
     };
     const onPause = () => {
@@ -3075,18 +3456,22 @@ export default function App() {
         dur,
         audio.currentTime || 0,
         false,
-        isBook ? audiobookSpeed : 1
+        isBook ? audiobookSpeed : audioSettingsRef.current.playbackSpeed
       );
       if (currentTrackIdRef.current) {
         persistAudiobookProgress(currentTrackIdRef.current, audio.currentTime || 0, dur);
       }
     };
     const onEnded = () => {
-      if (currentTrackIdRef.current) {
-        const dur = Number.isFinite(audio.duration) ? audio.duration : 0;
-        persistAudiobookProgress(currentTrackIdRef.current, dur, dur, true);
+      const activeId = currentTrackIdRef.current;
+      if (activeId && gaplessTriggeredIdRef.current === activeId) {
+        return;
       }
-      handleNextTrack();
+      if (activeId) {
+        const dur = Number.isFinite(audio.duration) ? audio.duration : 0;
+        persistAudiobookProgress(activeId, dur, dur, true);
+      }
+      handleNextTrack({ gaplessAdvance: audioSettingsRef.current.gaplessPlayback });
     };
     const onError = () => {
       const activeId = currentTrackIdRef.current;
@@ -3115,7 +3500,13 @@ export default function App() {
       audio.removeEventListener('ended', onEnded);
       audio.removeEventListener('error', onError);
     };
-  }, [handleNextTrack, persistAudiobookProgress, audiobookSpeed, fallbackUniversalDecodeTrack]);
+  }, [
+    handleNextTrack,
+    persistAudiobookProgress,
+    audiobookSpeed,
+    fallbackUniversalDecodeTrack,
+    preloadNextForGapless,
+  ]);
 
   const handleToggleFavorite = useCallback(async (trackId: string) => {
     const entry = audioEntriesRef.current.find((e) => e.id === trackId);
@@ -3156,14 +3547,18 @@ export default function App() {
         dur,
         clamped,
         !audioRef.current.paused,
-        isBook ? audiobookSpeed : 1
+        isBook ? audiobookSpeed : audioSettingsRef.current.playbackSpeed
       );
     };
 
     const onStop = () => {
+      cancelVolumeFade();
+      pausedByMuteRef.current = false;
+      pausedByFocusRef.current = false;
       if (audioRef.current) {
         audioRef.current.pause();
         audioRef.current.currentTime = 0;
+        audioRef.current.volume = getTargetPlaybackVolume();
       }
       if (ambientAudioRef.current && !ambientAudioRef.current.paused) {
         ambientAudioRef.current.pause();
@@ -3196,11 +3591,11 @@ export default function App() {
           void playTrackByIdRef.current(currentTrackIdRef.current);
           return;
         }
-        void audio?.play();
+        void playAudioWithFade();
       });
-      safeSetHandler('pause', () => audioRef.current?.pause());
+      safeSetHandler('pause', () => pauseAudioWithFade());
       safeSetHandler('previoustrack', handlePrevTrack);
-      safeSetHandler('nexttrack', handleNextTrack);
+      safeSetHandler('nexttrack', () => handleNextTrack());
       safeSetHandler('stop', onStop);
       safeSetHandler('seekbackward', (details) => {
         const offset = details.seekOffset || 10;
@@ -3224,11 +3619,11 @@ export default function App() {
           void playTrackByIdRef.current(currentTrackIdRef.current);
           return;
         }
-        void audio?.play();
+        void playAudioWithFade();
       },
-      onPause: () => audioRef.current?.pause(),
+      onPause: () => pauseAudioWithFade(),
       onPrev: handlePrevTrack,
-      onNext: handleNextTrack,
+      onNext: () => handleNextTrack(),
       onFavorite: () => {
         if (currentTrackIdRef.current) {
           void handleToggleFavorite(currentTrackIdRef.current);
@@ -3236,12 +3631,45 @@ export default function App() {
       },
       onSeekTo,
       onStop,
+      onFocusPause: () => {
+        if (audioRef.current && !audioRef.current.paused) {
+          pausedByFocusRef.current = true;
+          pauseAudioWithFade({ immediate: true });
+        }
+      },
+      onFocusRegain: () => {
+        if (
+          pausedByFocusRef.current &&
+          audioSettingsRef.current.audioFocusLevel >= 4 &&
+          audioRef.current?.paused &&
+          currentTrackIdRef.current
+        ) {
+          pausedByFocusRef.current = false;
+          void playAudioWithFade();
+        }
+      },
+      onFocusDuck: (ducked) => {
+        focusDuckRef.current = ducked;
+        if (audioRef.current && !fadingOutRef.current) {
+          audioRef.current.volume = getTargetPlaybackVolume();
+        }
+      },
     });
 
     return () => {
       unsubscribeNative();
     };
-  }, [handlePrevTrack, handleNextTrack, handleToggleFavorite, duration, audiobookSpeed]);
+  }, [
+    handlePrevTrack,
+    handleNextTrack,
+    handleToggleFavorite,
+    duration,
+    audiobookSpeed,
+    cancelVolumeFade,
+    getTargetPlaybackVolume,
+    pauseAudioWithFade,
+    playAudioWithFade,
+  ]);
 
   // Reactive Android Media Notification & Lock Screen Full-Art Sync
   const activeCoverBlob = currentTrackId ? trackRecords[currentTrackId]?.coverBlob : undefined;
@@ -3274,6 +3702,7 @@ export default function App() {
           : activeRecordDuration;
 
     const isCurrentBook = Boolean(trackRecords[currentTrackId]?.isAudiobook);
+    const activeRate = isCurrentBook ? audiobookSpeed : audioSettings.playbackSpeed;
 
     const cachedArt = getCachedLockScreenArtworkDataUrl(activeCoverBlob);
     // Fire immediately with cached art (or null) so the notification never lags behind artwork decoding
@@ -3285,7 +3714,7 @@ export default function App() {
       isFavorite: activeTrackIsFavorite,
       durationSec: effectiveDur,
       positionSec: audioRef.current?.currentTime || 0,
-      playbackRate: isCurrentBook ? audiobookSpeed : 1,
+      playbackRate: activeRate,
       artworkDataUrl: cachedArt,
     });
 
@@ -3307,7 +3736,7 @@ export default function App() {
           isFavorite: activeTrackIsFavorite,
           durationSec: latestDur,
           positionSec: audioRef.current?.currentTime || 0,
-          playbackRate: isCurrentBook ? audiobookSpeed : 1,
+          playbackRate: activeRate,
           artworkDataUrl: dataUrl,
         });
       })();
@@ -3328,6 +3757,7 @@ export default function App() {
     isPlaying,
     duration,
     audiobookSpeed,
+    audioSettings.playbackSpeed,
   ]);
 
   const handleTogglePlayPause = () => {
@@ -3345,8 +3775,11 @@ export default function App() {
       void playTrackById(currentTrackId);
       return;
     }
-    if (audio.paused) void audio.play();
-    else audio.pause();
+    if (audio.paused || fadingOutRef.current) {
+      void playAudioWithFade();
+    } else {
+      pauseAudioWithFade();
+    }
   };
 
   const handleSeek = (sec: number) => {
@@ -3363,14 +3796,31 @@ export default function App() {
         dur,
         sec,
         !audioRef.current.paused,
-        isBook ? audiobookSpeed : 1
+        isBook ? audiobookSpeed : audioSettingsRef.current.playbackSpeed
       );
     }
   };
 
   const handleVolumeChange = (vol: number) => {
-    setVolume(vol);
-    if (audioRef.current) audioRef.current.volume = vol;
+    cancelVolumeFade();
+    const clamped = Math.min(1, Math.max(0, vol));
+    volumeRef.current = clamped;
+    setVolume(clamped);
+    const targetVol = focusDuckRef.current ? clamped * 0.25 : clamped;
+    if (audioRef.current) audioRef.current.volume = targetVol;
+
+    const mutedNow = clamped <= 0.001 || nativeSystemMutedRef.current;
+    if (mutedNow) {
+      if (audioSettingsRef.current.pauseWhenMuted && audioRef.current && !audioRef.current.paused) {
+        pausedByMuteRef.current = true;
+        pauseAudioWithFade({ immediate: true });
+      }
+    } else if (audioSettingsRef.current.resumeWhenUnmuted && pausedByMuteRef.current) {
+      if (audioRef.current && audioRef.current.paused && currentTrackIdRef.current) {
+        pausedByMuteRef.current = false;
+        void playAudioWithFade();
+      }
+    }
   };
 
   const handleSaveTrackMetadata = async (
@@ -4291,9 +4741,10 @@ export default function App() {
         activeWorkspace={workspace}
       />
 
-      {/* Desktop Side Navigation Rail */}
+      {/* Desktop Side Navigation Rail (PC Dimension) */}
+      {isPcDimension && (
       <aside
-        className={`relative z-20 hidden w-60 shrink-0 flex-col justify-between border-r border-zinc-800/70 p-4 transition-colors duration-300 lg:flex ${
+        className={`relative z-20 flex w-60 shrink-0 flex-col justify-between border-r border-zinc-800/70 p-4 transition-colors duration-300 ${
           visibleWallpaperPalette ? '' : isWallpaperVisible ? 'bg-black/65' : 'bg-[#09090b]'
         }`}
         style={
@@ -4363,6 +4814,28 @@ export default function App() {
           )}
           <button
             type="button"
+            onClick={() =>
+              setLayoutMode(
+                layoutMode === 'auto' ? 'android' : layoutMode === 'android' ? 'pc' : 'auto'
+              )
+            }
+            title="Switch between Auto, PC, and Android dimensions"
+            className="flex min-h-[42px] w-full items-center justify-between rounded-xl border border-zinc-800 bg-zinc-950 px-3 text-xs font-medium text-zinc-200 hover:bg-zinc-900"
+          >
+            <span className="flex items-center gap-2">
+              {isPcDimension ? (
+                <Monitor className="h-4 w-4 text-violet-400" />
+              ) : (
+                <Smartphone className="h-4 w-4 text-violet-400" />
+              )}
+              <span>Dimension</span>
+            </span>
+            <span className="font-mono text-[11px] text-zinc-400">
+              {layoutMode === 'auto' ? 'Auto (PC)' : layoutMode === 'pc' ? 'PC' : 'Android'}
+            </span>
+          </button>
+          <button
+            type="button"
             onClick={handleOpenGestureSecurity}
             className="flex min-h-[44px] w-full items-center justify-between rounded-xl border border-zinc-800 bg-zinc-950 px-3 text-xs font-medium text-zinc-200 hover:bg-zinc-900"
           >
@@ -4402,12 +4875,13 @@ export default function App() {
           <PWAInstallButton variant="compact" />
         </div>
       </aside>
+      )}
 
       {/* Main Content Area */}
       <main className="relative z-10 flex min-w-0 flex-1 flex-col overflow-hidden">
-        {/* Reconnect Banner after Page Reload if FileSystemHandle needs user gesture */}
-        {needsReconnect && rootHandle && (
-          <div className="flex shrink-0 items-center justify-between gap-3 border-b border-amber-500/30 bg-amber-950/50 px-4 py-2 backdrop-blur-md lg:hidden">
+        {/* Reconnect Banner after Page Reload if FileSystemHandle needs user gesture (Android dimension) */}
+        {!isPcDimension && needsReconnect && rootHandle && (
+          <div className="flex shrink-0 items-center justify-between gap-3 border-b border-amber-500/30 bg-amber-950/50 px-4 py-2 backdrop-blur-md">
             <p className="truncate text-xs text-amber-200">
               Tap to resume real-time access to "{rootHandle.name}"
             </p>
@@ -4439,10 +4913,14 @@ export default function App() {
               hasLiveFolder={Boolean(rootHandle) || nativeStorageConnected}
               wallpaperActive={isWallpaperVisible}
               wallpaperPalette={visibleWallpaperPalette}
+              deviceDimension={deviceDimension}
+              deviceLayoutMode={layoutMode}
+              onChangeDeviceLayoutMode={setLayoutMode}
               onOpenPermissions={() => setPermissionsOpen(true)}
               onScanPhoneSongs={handleScanPhoneSongs}
               onScanFallbackDirectory={handlePickFallbackDirectory}
               scanningPhone={syncing}
+              libraryHydrating={libraryHydrating}
               onRescanOriginalMetadata={handleRescanOriginalArtAndDates}
               onPlayTrack={(id, listIds, options) => void playTrackById(id, listIds, options)}
               onTogglePlayPause={handleTogglePlayPause}
@@ -4682,12 +5160,16 @@ export default function App() {
               gestureLockEnabled={isGestureLockActive}
               onOpenGestureSecurity={handleOpenGestureSecurity}
               onExportStandaloneHtml={() => void handleExportStandaloneHtml()}
+              audioSettings={audioSettings}
+              onUpdateAudioSettings={handleUpdateAudioSettings}
+              onShowToast={showToast}
             />
           )}
 
           {workspace === 'pdf' && (
             <PdfWorkspace
               pdfEntries={pdfEntries}
+              libraryHydrating={libraryHydrating}
               pdfStates={pdfStates}
               activeTheme={activePdfTheme}
               universeImages={universeImages}
@@ -4804,12 +5286,14 @@ export default function App() {
               isSecurityUnlocked={isSecurityUnlocked}
               onOpenSecuritySettings={handleOpenGestureSecurity}
               onLockNow={lockSecurityNow}
+              isPcLayout={isPcDimension}
             />
           )}
 
           {workspace === 'files' && (
             <FilesWorkspace
               allEntries={entries}
+              libraryHydrating={libraryHydrating}
               folders={folders}
               trackMetaMap={trackMetaMap}
               videoMetaMap={videoMetaMap}
@@ -4862,6 +5346,7 @@ export default function App() {
               onToggleFolderSensitive={handleToggleFolderLock}
               onOpenSecuritySettings={handleOpenGestureSecurity}
               onLockNow={lockSecurityNow}
+              isPcLayout={isPcDimension}
             />
           )}
 
@@ -4880,97 +5365,266 @@ export default function App() {
           )}
         </div>
 
-        {/* Compact Mini-Player when outside Audio workspace or browsing */}
+        {/* Outside-Audio Mini-Player: Full Desktop Dock on PC vs Compact Mobile Bar on Android */}
         {currentAudioMeta && workspace !== 'audio' && (
-          <div
-            className={`relative z-20 flex h-14 shrink-0 items-center justify-between gap-3 border-t border-zinc-800/80 px-4 transition-colors duration-200 ${
-              visibleWallpaperPalette ? '' : isWallpaperVisible ? 'bg-black/75' : 'bg-[#121216]'
-            }`}
-            style={
-              visibleWallpaperPalette
-                ? {
-                    backgroundColor: visibleWallpaperPalette.miniBg,
-                    borderColor: visibleWallpaperPalette.subtleBorder,
-                    color: visibleWallpaperPalette.text,
-                  }
-                : undefined
-            }
-          >
-            <button
-              type="button"
-              onClick={() => setWorkspace('audio')}
-              className="flex min-w-0 flex-1 items-center gap-3 text-left"
+          isPcDimension ? (
+            <div
+              className={`relative z-20 grid h-20 shrink-0 grid-cols-12 items-center gap-4 border-t border-zinc-800/80 px-6 backdrop-blur-xl transition-colors duration-200 ${
+                visibleWallpaperPalette ? '' : isWallpaperVisible ? 'bg-black/80' : 'bg-[#121216]/95'
+              }`}
+              style={
+                visibleWallpaperPalette
+                  ? {
+                      backgroundColor: visibleWallpaperPalette.miniBg,
+                      borderColor: visibleWallpaperPalette.subtleBorder,
+                      color: visibleWallpaperPalette.text,
+                    }
+                  : undefined
+              }
             >
-              <div className="h-10 w-10 shrink-0 overflow-hidden rounded-lg bg-zinc-900 flex items-center justify-center">
-                {currentAudioMeta.coverUrl ? (
-                  <img
-                    src={currentAudioMeta.coverUrl}
-                    alt={currentAudioMeta.title}
-                    referrerPolicy="no-referrer"
-                    className="h-full w-full object-cover"
-                  />
-                ) : (
-                  <Music className="h-4 w-4 text-zinc-500" />
-                )}
-              </div>
-              <div className="min-w-0 flex-1">
-                <p
-                  className="truncate text-xs font-semibold"
-                  style={{ color: visibleWallpaperPalette ? visibleWallpaperPalette.text : '#ffffff' }}
-                >
-                  {currentAudioMeta.title}
-                </p>
-                <p
-                  className="truncate text-[11px]"
-                  style={{
-                    color: visibleWallpaperPalette ? visibleWallpaperPalette.mutedText : '#a1a1aa',
-                  }}
-                >
-                  {currentAudioMeta.artist}
-                </p>
-              </div>
-            </button>
+              <button
+                type="button"
+                onClick={() => setWorkspace('audio')}
+                className="col-span-4 flex min-w-0 items-center gap-3 text-left hover:opacity-90"
+              >
+                <div className="flex h-12 w-12 shrink-0 items-center justify-center overflow-hidden rounded-xl bg-zinc-900">
+                  {currentAudioMeta.coverUrl ? (
+                    <img
+                      src={currentAudioMeta.coverUrl}
+                      alt={currentAudioMeta.title}
+                      referrerPolicy="no-referrer"
+                      className="h-full w-full object-cover"
+                    />
+                  ) : (
+                    <Music className="h-5 w-5 text-zinc-500" />
+                  )}
+                </div>
+                <div className="min-w-0 flex-1">
+                  <p
+                    className="truncate text-sm font-semibold"
+                    style={{ color: visibleWallpaperPalette ? visibleWallpaperPalette.text : '#ffffff' }}
+                  >
+                    {currentAudioMeta.title}
+                  </p>
+                  <p
+                    className="truncate text-xs"
+                    style={{
+                      color: visibleWallpaperPalette ? visibleWallpaperPalette.mutedText : '#a1a1aa',
+                    }}
+                  >
+                    {currentAudioMeta.artist}
+                  </p>
+                </div>
+              </button>
 
-            <div className="flex items-center gap-1">
-              <button
-                type="button"
-                onClick={handleTogglePlayPause}
-                aria-label={isPlaying ? 'Pause' : 'Play'}
-                className={`flex h-10 w-10 items-center justify-center rounded-full transition-colors ${
-                  visibleWallpaperPalette ? '' : 'bg-violet-600 text-white'
-                }`}
-                style={
-                  visibleWallpaperPalette
-                    ? {
-                        backgroundColor: visibleWallpaperPalette.accent,
-                        color: visibleWallpaperPalette.accentContrastText,
+              <div className="col-span-5 flex flex-col items-center justify-center gap-1">
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setShuffle((s) => !s)}
+                    aria-label="Toggle shuffle"
+                    className={`flex h-8 w-8 items-center justify-center rounded-full transition-colors hover:bg-white/10 ${
+                      shuffle ? 'text-violet-400' : 'text-zinc-400'
+                    }`}
+                    style={
+                      shuffle && visibleWallpaperPalette
+                        ? { color: visibleWallpaperPalette.accentLight }
+                        : undefined
+                    }
+                  >
+                    <Shuffle className="h-3.5 w-3.5" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handlePrevTrack}
+                    aria-label="Previous track"
+                    className="flex h-8 w-8 items-center justify-center rounded-full text-zinc-200 hover:bg-white/10"
+                  >
+                    <SkipBack className="h-4 w-4 fill-current" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleTogglePlayPause}
+                    aria-label={isPlaying ? 'Pause' : 'Play'}
+                    className={`flex h-9 w-9 items-center justify-center rounded-full transition-transform active:scale-95 ${
+                      visibleWallpaperPalette ? '' : 'bg-violet-600 text-white'
+                    }`}
+                    style={
+                      visibleWallpaperPalette
+                        ? {
+                            backgroundColor: visibleWallpaperPalette.accent,
+                            color: visibleWallpaperPalette.accentContrastText,
+                          }
+                        : undefined
+                    }
+                  >
+                    {isPlaying ? <Pause className="h-4 w-4" /> : <Play className="ml-0.5 h-4 w-4" />}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => handleNextTrack()}
+                    aria-label="Next track"
+                    className="flex h-8 w-8 items-center justify-center rounded-full text-zinc-200 hover:bg-white/10"
+                  >
+                    <SkipForward className="h-4 w-4 fill-current" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setRepeatMode((m) => (m === 'off' ? 'all' : m === 'all' ? 'one' : 'off'))
+                    }
+                    aria-label={`Repeat: ${repeatMode}`}
+                    className={`relative flex h-8 w-8 items-center justify-center rounded-full transition-colors hover:bg-white/10 ${
+                      repeatMode !== 'off' ? 'text-violet-400' : 'text-zinc-400'
+                    }`}
+                    style={
+                      repeatMode !== 'off' && visibleWallpaperPalette
+                        ? { color: visibleWallpaperPalette.accentLight }
+                        : undefined
+                    }
+                  >
+                    <Repeat className="h-3.5 w-3.5" />
+                    {repeatMode === 'one' && (
+                      <span className="absolute right-1 top-1 font-mono text-[8px] font-bold">1</span>
+                    )}
+                  </button>
+                </div>
+                <div className="flex w-full max-w-md items-center gap-2">
+                  <span className="w-10 text-right font-mono text-[10px] text-zinc-400 tabular-nums">
+                    {formatDuration(currentTime)}
+                  </span>
+                  <div className="flex-1">
+                    <SteadyScrubber
+                      value={currentTime}
+                      max={duration > 0 ? duration : currentAudioMeta.duration || 1}
+                      onChange={handleSeek}
+                      accentColor={
+                        visibleWallpaperPalette ? visibleWallpaperPalette.accentLight : '#8b5cf6'
                       }
-                    : undefined
-                }
-              >
-                {isPlaying ? <Pause className="h-4 w-4" /> : <Play className="ml-0.5 h-4 w-4" />}
-              </button>
+                      ariaLabel="Seek audio position"
+                    />
+                  </div>
+                  <span className="w-10 font-mono text-[10px] text-zinc-400 tabular-nums">
+                    {formatDuration(duration > 0 ? duration : currentAudioMeta.duration || 0)}
+                  </span>
+                </div>
+              </div>
+
+              <div className="col-span-3 flex items-center justify-end gap-2">
+                <Volume2 className="h-4 w-4 shrink-0 text-zinc-400" />
+                <input
+                  type="range"
+                  min={0}
+                  max={1}
+                  step={0.01}
+                  value={volume}
+                  onChange={(e) => handleVolumeChange(Number(e.target.value))}
+                  aria-label="Playback volume"
+                  className="w-24 accent-violet-400"
+                />
+                <button
+                  type="button"
+                  onClick={() => setWorkspace('audio')}
+                  aria-label="Open audio player"
+                  title="Open Audio Player"
+                  className="flex h-9 w-9 items-center justify-center rounded-full text-zinc-300 hover:bg-white/10 hover:text-white"
+                >
+                  <Maximize2 className="h-4 w-4" />
+                </button>
+              </div>
+            </div>
+          ) : (
+            <div
+              className={`relative z-20 flex h-14 shrink-0 items-center justify-between gap-3 border-t border-zinc-800/80 px-4 transition-colors duration-200 ${
+                visibleWallpaperPalette ? '' : isWallpaperVisible ? 'bg-black/75' : 'bg-[#121216]'
+              }`}
+              style={
+                visibleWallpaperPalette
+                  ? {
+                      backgroundColor: visibleWallpaperPalette.miniBg,
+                      borderColor: visibleWallpaperPalette.subtleBorder,
+                      color: visibleWallpaperPalette.text,
+                    }
+                  : undefined
+              }
+            >
               <button
                 type="button"
-                onClick={handleNextTrack}
-                aria-label="Next track"
-                className="flex h-10 w-10 items-center justify-center rounded-full text-zinc-300 hover:bg-zinc-800"
-                style={
-                  visibleWallpaperPalette
-                    ? { color: visibleWallpaperPalette.text }
-                    : undefined
-                }
+                onClick={() => setWorkspace('audio')}
+                className="flex min-w-0 flex-1 items-center gap-3 text-left"
               >
-                <SkipForward className="h-4 w-4" />
+                <div className="h-10 w-10 shrink-0 overflow-hidden rounded-lg bg-zinc-900 flex items-center justify-center">
+                  {currentAudioMeta.coverUrl ? (
+                    <img
+                      src={currentAudioMeta.coverUrl}
+                      alt={currentAudioMeta.title}
+                      referrerPolicy="no-referrer"
+                      className="h-full w-full object-cover"
+                    />
+                  ) : (
+                    <Music className="h-4 w-4 text-zinc-500" />
+                  )}
+                </div>
+                <div className="min-w-0 flex-1">
+                  <p
+                    className="truncate text-xs font-semibold"
+                    style={{ color: visibleWallpaperPalette ? visibleWallpaperPalette.text : '#ffffff' }}
+                  >
+                    {currentAudioMeta.title}
+                  </p>
+                  <p
+                    className="truncate text-[11px]"
+                    style={{
+                      color: visibleWallpaperPalette ? visibleWallpaperPalette.mutedText : '#a1a1aa',
+                    }}
+                  >
+                    {currentAudioMeta.artist}
+                  </p>
+                </div>
               </button>
+
+              <div className="flex items-center gap-1">
+                <button
+                  type="button"
+                  onClick={handleTogglePlayPause}
+                  aria-label={isPlaying ? 'Pause' : 'Play'}
+                  className={`flex h-10 w-10 items-center justify-center rounded-full transition-colors ${
+                    visibleWallpaperPalette ? '' : 'bg-violet-600 text-white'
+                  }`}
+                  style={
+                    visibleWallpaperPalette
+                      ? {
+                          backgroundColor: visibleWallpaperPalette.accent,
+                          color: visibleWallpaperPalette.accentContrastText,
+                        }
+                      : undefined
+                  }
+                >
+                  {isPlaying ? <Pause className="h-4 w-4" /> : <Play className="ml-0.5 h-4 w-4" />}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => handleNextTrack()}
+                  aria-label="Next track"
+                  className="flex h-10 w-10 items-center justify-center rounded-full text-zinc-300 hover:bg-zinc-800"
+                  style={
+                    visibleWallpaperPalette
+                      ? { color: visibleWallpaperPalette.text }
+                      : undefined
+                  }
+                >
+                  <SkipForward className="h-4 w-4" />
+                </button>
+              </div>
             </div>
-          </div>
+          )
         )}
 
-        {/* Mobile Bottom Tab Bar (56px compact <= 15% sticky cap) */}
+        {/* Android Mobile Bottom Tab Bar (56px compact <= 15% sticky cap) */}
+        {!isPcDimension && (
         <nav
           aria-label="Primary workspaces"
-          className={`relative z-30 grid h-14 shrink-0 grid-cols-4 border-t border-zinc-800/80 transition-colors duration-200 lg:hidden ${
+          className={`relative z-30 grid h-14 shrink-0 grid-cols-4 border-t border-zinc-800/80 transition-colors duration-200 ${
             visibleWallpaperPalette ? '' : isWallpaperVisible ? 'bg-black/75' : 'bg-[#09090b]'
           }`}
           style={
@@ -5008,6 +5662,7 @@ export default function App() {
             );
           })}
         </nav>
+        )}
       </main>
 
       {/* Modals & Sheets */}

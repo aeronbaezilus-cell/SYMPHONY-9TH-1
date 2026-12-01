@@ -279,3 +279,37 @@ export interface AmbientAudioConfig {
   playbackRate: number; // 0.5 to 1.5
   playMode: AmbientAudioPlayMode;
 }
+
+export type AudioFocusLevel = 1 | 2 | 3 | 4;
+
+export type AudioDecoderChoice = 'system' | 'ffmpeg' | 'hybrid';
+
+export type EqualizerSource = 'builtin' | 'system';
+
+export interface EqualizerConfig {
+  enabled: boolean;
+  preset: string;
+  preampDb: number; // -12 to +12
+  bandsDb: number[]; // 10 bands: 31Hz..16kHz (-12 to +12)
+  bassBoost: number; // 0 to 100
+  virtualizer: number; // 0 to 100
+}
+
+export interface AudioEngineSettings {
+  playbackSpeed: number; // 0.5 to 2.5
+  pitchSemitones: number; // -12 to +12
+  preservePitch: boolean;
+  audioFocusLevel: AudioFocusLevel;
+  gaplessPlayback: boolean;
+  fadeInEnabled: boolean;
+  fadeInMs: number; // 0 to 15000
+  fadeOutEnabled: boolean;
+  fadeOutMs: number; // 0 to 15000
+  decoder: AudioDecoderChoice;
+  equalizerToUse: EqualizerSource;
+  equalizer: EqualizerConfig;
+  disallowPlayAtZeroVolume: boolean;
+  pauseWhenMuted: boolean;
+  resumeWhenUnmuted: boolean;
+}
+

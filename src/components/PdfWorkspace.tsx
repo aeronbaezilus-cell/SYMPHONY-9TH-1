@@ -45,6 +45,7 @@ import { AiVoiceReadersPanel } from './AiVoiceReadersPanel';
 
 interface PdfWorkspaceProps {
   pdfEntries: DeviceFileEntry[];
+  libraryHydrating?: boolean;
   pdfStates: Record<string, PdfDocState>;
   activeTheme: PdfThemeId;
   universeImages: Record<string, string>;
@@ -78,10 +79,12 @@ interface PdfWorkspaceProps {
   isSecurityUnlocked: boolean;
   onOpenSecuritySettings: () => void;
   onLockNow: () => void;
+  isPcLayout?: boolean;
 }
 
 export const PdfWorkspace: React.FC<PdfWorkspaceProps> = ({
   pdfEntries,
+  libraryHydrating = false,
   pdfStates,
   activeTheme,
   universeImages,
@@ -112,6 +115,7 @@ export const PdfWorkspace: React.FC<PdfWorkspaceProps> = ({
   isSecurityUnlocked,
   onOpenSecuritySettings,
   onLockNow,
+  isPcLayout = false,
 }) => {
   const [tab, setTab] = useState<'recent' | 'starred' | 'device' | 'links' | 'voices'>('recent');
   const [searchQuery, setSearchQuery] = useState('');
@@ -351,7 +355,7 @@ export const PdfWorkspace: React.FC<PdfWorkspaceProps> = ({
       {/* Expandable Universe Theme Studio Sheet */}
       {studioOpen && (
         <div className="steady-scroll max-h-[65vh] shrink-0 overflow-y-auto border-b border-zinc-800 px-3 py-3 sm:px-4">
-          <div className="mx-auto max-w-4xl">
+          <div className={isPcLayout ? 'mx-auto max-w-6xl xl:max-w-7xl' : 'mx-auto max-w-4xl'}>
             <UniverseThemeStudio
               activeTheme={activeTheme}
               universeImages={universeImages}
@@ -477,6 +481,21 @@ export const PdfWorkspace: React.FC<PdfWorkspaceProps> = ({
             onSaveCustomReader={onSaveCustomVoiceReader}
             onDeleteCustomReader={onDeleteCustomVoiceReader}
           />
+        ) : visiblePdfs.length === 0 && libraryHydrating && !selectedTag && !searchQuery.trim() ? (
+          <div className="mx-auto max-w-4xl space-y-2 px-4 py-4">
+            {[0, 1, 2, 3].map((idx) => (
+              <div
+                key={idx}
+                className="flex min-h-[68px] items-center gap-3 rounded-xl px-3 py-2 opacity-60 animate-pulse"
+              >
+                <div className="h-11 w-9 shrink-0 rounded-lg bg-zinc-800/80" />
+                <div className="min-w-0 flex-1 space-y-2">
+                  <div className="h-3.5 w-2/5 rounded bg-zinc-800/80" />
+                  <div className="h-2.5 w-1/3 rounded bg-zinc-900/90" />
+                </div>
+              </div>
+            ))}
+          </div>
         ) : visiblePdfs.length === 0 ? (
           <div className="flex flex-col items-center justify-center px-6 py-16 text-center">
             <div className="flex h-14 w-14 items-center justify-center rounded-2xl border border-zinc-800 bg-zinc-950 text-[#5ea3ff]">
@@ -506,7 +525,11 @@ export const PdfWorkspace: React.FC<PdfWorkspaceProps> = ({
             </button>
           </div>
         ) : (
-          <div className="mx-auto max-w-4xl divide-y divide-zinc-900">
+          <div
+            className={`divide-y divide-zinc-900 ${
+              isPcLayout ? 'mx-auto max-w-6xl xl:max-w-7xl' : 'mx-auto max-w-4xl'
+            }`}
+          >
             {visiblePdfs.map((entry) => {
               const state = pdfStates[entry.id];
               const tags = state?.tags || [];

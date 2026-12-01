@@ -40,11 +40,29 @@ interface NativeMediaPlugin {
     positionMs: number;
     playbackRate?: number;
   }) => Promise<void>;
+  setAudioFocusConfig?: (options: { level: number; isPlaying: boolean }) => Promise<{
+    level: number;
+    hasFocus: boolean;
+  }>;
+  getSystemVolume?: () => Promise<{
+    volume: number;
+    maxVolume: number;
+    ratio: number;
+    isMuted: boolean;
+  }>;
+  openSystemEqualizer?: () => Promise<{ opened: boolean }>;
   setFloatingOverlay?: (options: { enabled: boolean }) => Promise<void>;
   clearMedia: () => Promise<void>;
   addListener?: (
-    eventName: 'mediaAction',
-    listener: (data: { action: string; positionMs?: number }) => void
+    eventName: 'mediaAction' | 'systemVolume',
+    listener: (data: {
+      action?: string;
+      positionMs?: number;
+      volume?: number;
+      maxVolume?: number;
+      ratio?: number;
+      isMuted?: boolean;
+    }) => void
   ) => Promise<{ remove: () => Promise<void> }> | { remove: () => Promise<void> };
 }
 
@@ -387,6 +405,87 @@ export async function clearAndroidMediaNotification() {
   }
 }
 
+export async function setNativeAudioFocusConfig(level: number, isPlaying: boolean) {
+  const nativePlugin = getNativeMediaPlugin();
+  if (!nativePlugin?.setAudioFocusConfig) return;
+  try {
+    await nativePlugin.setAudioFocusConfig({ level, isPlaying });
+  } catch {
+    // ignore
+  }
+}
+
+export async function getNativeSystemVolume(): Promise<{
+  available: boolean;
+  isMuted: boolean;
+  ratio: number;
+}> {
+  const nativePlugin = getNativeMediaPlugin();
+  if (!nativePlugin?.getSystemVolume) {
+    return { available: false, isMuted: false, ratio: 1 };
+  }
+  try {
+    const res = await nativePlugin.getSystemVolume();
+    return {
+      available: true,
+      isMuted: Boolean(res?.isMuted),
+      ratio: typeof res?.ratio === 'number' ? res.ratio : 1,
+    };
+  } catch {
+    return { available: false, isMuted: false, ratio: 1 };
+  }
+}
+
+export async function openNativeSystemEqualizer(): Promise<boolean> {
+  const nativePlugin = getNativeMediaPlugin();
+  if (!nativePlugin?.openSystemEqualizer) return false;
+  try {
+    const res = await nativePlugin.openSystemEqualizer();
+    return Boolean(res?.opened);
+  } catch {
+    return false;
+  }
+}
+
+export function subscribeNativeSystemVolume(
+  onVolumeChange: (info: { isMuted: boolean; ratio: number }) => void
+): () => void {
+  const nativePlugin = getNativeMediaPlugin();
+  if (!nativePlugin?.addListener) return () => {};
+  let handle: { remove?: () => Promise<void> | void } | null = null;
+  let active = true;
+
+  try {
+    const maybePromise = nativePlugin.addListener('systemVolume', (evt) => {
+      if (!active) return;
+      onVolumeChange({
+        isMuted: Boolean(evt.isMuted),
+        ratio: typeof evt.ratio === 'number' ? evt.ratio : 1,
+      });
+    });
+    void Promise.resolve(maybePromise)
+      .then((h) => {
+        if (!active) {
+          void h?.remove?.();
+        } else {
+          handle = h || null;
+        }
+      })
+      .catch(() => {});
+  } catch {
+    // ignore
+  }
+
+  return () => {
+    active = false;
+    try {
+      void handle?.remove?.();
+    } catch {
+      // ignore
+    }
+  };
+}
+
 export function subscribeNativeMediaActions(handlers: {
   onPlay: () => void;
   onPause: () => void;
@@ -395,6 +494,9 @@ export function subscribeNativeMediaActions(handlers: {
   onFavorite?: () => void;
   onSeekTo: (positionSec: number) => void;
   onStop: () => void;
+  onFocusPause?: () => void;
+  onFocusRegain?: () => void;
+  onFocusDuck?: (ducked: boolean) => void;
 }): () => void {
   const nativePlugin = getNativeMediaPlugin();
   if (!nativePlugin?.addListener) return () => {};
@@ -428,6 +530,18 @@ export function subscribeNativeMediaActions(handlers: {
           break;
         case 'stop':
           handlers.onStop();
+          break;
+        case 'focus_pause':
+          handlers.onFocusPause?.();
+          break;
+        case 'focus_regain':
+          handlers.onFocusRegain?.();
+          break;
+        case 'focus_duck':
+          handlers.onFocusDuck?.(true);
+          break;
+        case 'focus_unduck':
+          handlers.onFocusDuck?.(false);
           break;
       }
     });

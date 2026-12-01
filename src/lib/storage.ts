@@ -633,6 +633,7 @@ const BACKUP_LOCAL_STORAGE_KEYS = [
   'symphony_last_track_id_v1',
   'symphony_active_workspace_v1',
   'symphony_audiobook_speed_v1',
+  'symphony_audio_engine_settings_v1',
 ] as const;
 
 const BACKUP_KV_KEYS = [

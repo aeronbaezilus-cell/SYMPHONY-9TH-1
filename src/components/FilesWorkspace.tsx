@@ -54,6 +54,7 @@ import { useSmartPick } from '../hooks/useSmartPick';
 
 interface FilesWorkspaceProps {
   allEntries: DeviceFileEntry[];
+  libraryHydrating?: boolean;
   folders: string[];
   trackMetaMap: Record<string, TrackMetadata>;
   videoMetaMap?: Record<string, TrackMetadata>;
@@ -88,10 +89,12 @@ interface FilesWorkspaceProps {
   onToggleFolderSensitive: (folderPath: string) => void;
   onOpenSecuritySettings: () => void;
   onLockNow: () => void;
+  isPcLayout?: boolean;
 }
 
 export const FilesWorkspace: React.FC<FilesWorkspaceProps> = ({
   allEntries,
+  libraryHydrating = false,
   folders,
   trackMetaMap,
   videoMetaMap = {},
@@ -122,6 +125,7 @@ export const FilesWorkspace: React.FC<FilesWorkspaceProps> = ({
   onToggleFolderSensitive,
   onOpenSecuritySettings,
   onLockNow,
+  isPcLayout = false,
 }) => {
   const [currentPath, setCurrentPath] = useState('');
   const [categoryFilter, setCategoryFilter] = useState<'all' | 'recent' | FileCategory>('all');
@@ -945,6 +949,21 @@ export const FilesWorkspace: React.FC<FilesWorkspaceProps> = ({
               </button>
             </div>
           </div>
+        ) : allEntries.length === 0 && libraryHydrating ? (
+          <div className="mx-auto max-w-4xl space-y-2 px-4 py-4">
+            {[0, 1, 2, 3, 4].map((idx) => (
+              <div
+                key={idx}
+                className="flex min-h-[56px] items-center gap-3 rounded-xl px-3 py-2 opacity-60 animate-pulse"
+              >
+                <div className="h-9 w-9 shrink-0 rounded-lg bg-zinc-800/80" />
+                <div className="min-w-0 flex-1 space-y-2">
+                  <div className="h-3.5 w-2/5 rounded bg-zinc-800/80" />
+                  <div className="h-2.5 w-1/4 rounded bg-zinc-900/90" />
+                </div>
+              </div>
+            ))}
+          </div>
         ) : allEntries.length === 0 ? (
           <div className="flex flex-col items-center justify-center px-6 py-16 text-center">
             <HardDrive className="h-12 w-12 text-zinc-700" />
@@ -964,7 +983,7 @@ export const FilesWorkspace: React.FC<FilesWorkspaceProps> = ({
             </button>
           </div>
         ) : (
-          <div className="mx-auto max-w-4xl">
+          <div className={isPcLayout ? 'mx-auto max-w-6xl xl:max-w-7xl px-2' : 'mx-auto max-w-4xl'}>
             {/* Recent Section (Most Recently Opened Audio Files & PDFs) */}
             {!isSearchingOrFiltering && currentPath === '' && (
               <section
@@ -1549,8 +1568,16 @@ export const FilesWorkspace: React.FC<FilesWorkspaceProps> = ({
 
       {/* Smart Pick Batch Action Bar */}
       {smartPick.pickMode && (
-        <div className="pointer-events-none fixed inset-x-0 bottom-16 z-30 px-3 lg:bottom-4 lg:left-64">
-          <div className="pointer-events-auto mx-auto flex max-w-4xl items-center justify-between gap-2 rounded-2xl border border-amber-400/40 bg-zinc-950/95 px-2.5 py-1.5 shadow-2xl backdrop-blur-md">
+        <div
+          className={`pointer-events-none fixed inset-x-0 z-30 ${
+            isPcLayout ? 'bottom-6 left-60 px-6' : 'bottom-16 px-3'
+          }`}
+        >
+          <div
+            className={`pointer-events-auto mx-auto flex items-center justify-between gap-2 rounded-2xl border border-amber-400/40 bg-zinc-950/95 px-2.5 py-1.5 shadow-2xl backdrop-blur-md ${
+              isPcLayout ? 'max-w-5xl' : 'max-w-4xl'
+            }`}
+          >
             <div className="flex min-w-0 items-center gap-1.5">
               <span className="flex h-8 min-w-[32px] items-center justify-center rounded-xl bg-amber-300 px-2 font-mono text-xs font-bold text-zinc-950 tabular-nums whitespace-nowrap">
                 {pickedEntries.length}

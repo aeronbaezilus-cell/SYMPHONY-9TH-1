@@ -47,6 +47,7 @@ export const WallpaperLayer: React.FC<WallpaperLayerProps> = ({
           loop
           muted
           playsInline
+          disableRemotePlayback
           className={`h-full w-full ${fitClass}`}
           style={{
             filter: config.blurPx > 0 ? `blur(${config.blurPx}px)` : undefined,
