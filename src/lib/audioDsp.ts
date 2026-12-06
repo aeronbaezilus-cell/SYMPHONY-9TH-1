@@ -1,19 +1,7 @@
-import { AudioEngineSettings, EqualizerConfig } from '../types';
+import type { AudioEngineSettings, EqualizerConfig } from '../types';
 
-export const EQ_BAND_FREQUENCIES = [31, 62, 125, 250, 500, 1000, 2000, 4000, 8000, 16000] as const;
-
-export const EQ_BAND_LABELS = [
-  '31',
-  '62',
-  '125',
-  '250',
-  '500',
-  '1k',
-  '2k',
-  '4k',
-  '8k',
-  '16k',
-] as const;
+export const EQ_BAND_FREQUENCIES = [31, 62, 125, 250, 500, 1000, 2000, 4000, 8000, 16000];
+export const EQ_BAND_LABELS = ['31', '62', '125', '250', '500', '1k', '2k', '4k', '8k', '16k'];
 
 export const EQ_PRESETS: Record<string, number[]> = {
   Flat: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
@@ -66,22 +54,21 @@ export function loadAudioEngineSettings(): AudioEngineSettings {
   try {
     const raw = localStorage.getItem(AUDIO_ENGINE_SETTINGS_KEY);
     if (!raw) return DEFAULT_AUDIO_ENGINE_SETTINGS;
-    const parsed = JSON.parse(raw) as Partial<AudioEngineSettings>;
-    const rawEq = (parsed.equalizer || {}) as Partial<EqualizerConfig>;
+    const parsed = JSON.parse(raw) as Partial<AudioEngineSettings> & {
+      equalizer?: Partial<EqualizerConfig>;
+    };
+    const rawEq: Partial<EqualizerConfig> = parsed.equalizer ?? {};
     const bandsDb =
       Array.isArray(rawEq.bandsDb) && rawEq.bandsDb.length === EQ_BAND_FREQUENCIES.length
-        ? rawEq.bandsDb.map((v) => clampNumber(v, -12, 12, 0))
+        ? rawEq.bandsDb.map((v: number) => clampNumber(v, -12, 12, 0))
         : [...DEFAULT_EQUALIZER_CONFIG.bandsDb];
-
     const focusRaw = parsed.audioFocusLevel;
     const audioFocusLevel =
       focusRaw === 1 || focusRaw === 2 || focusRaw === 3 || focusRaw === 4 ? focusRaw : 4;
-
     const decoder =
       parsed.decoder === 'system' || parsed.decoder === 'ffmpeg' || parsed.decoder === 'hybrid'
         ? parsed.decoder
         : 'system';
-
     const equalizerToUse =
       parsed.equalizerToUse === 'builtin' || parsed.equalizerToUse === 'system'
         ? parsed.equalizerToUse
@@ -146,54 +133,56 @@ export function saveAudioEngineSettings(settings: AudioEngineSettings): void {
   try {
     localStorage.setItem(AUDIO_ENGINE_SETTINGS_KEY, JSON.stringify(settings));
   } catch {
-    // ignore storage errors
+    // Ignore
   }
 }
 
-interface PitchShifterStage {
+interface PitchStage {
   input: GainNode;
   output: GainNode;
   setSemitones: (semitones: number) => void;
 }
 
-function createPitchShifterStage(ctx: AudioContext): PitchShifterStage | null {
+interface AudioDspPipeline {
+  ctx: AudioContext;
+  source: MediaElementAudioSourceNode;
+  preampGain: GainNode;
+  filters: BiquadFilterNode[];
+  bassBoostFilter: BiquadFilterNode;
+  virtualizerDry: GainNode;
+  virtualizerWet: GainNode;
+  pitchStage: PitchStage | null;
+}
+
+function createPitchShifterStage(ctx: AudioContext): PitchStage | null {
   try {
-    const bufferTime = 0.085; // 85ms grain window
+    const bufferTime = 0.085;
     const fadeTime = 0.0425;
     const sampleRate = ctx.sampleRate;
     const length = Math.max(256, Math.floor(sampleRate * bufferTime * 2));
-
     const input = ctx.createGain();
     const output = ctx.createGain();
     const dryGain = ctx.createGain();
     const wetGain = ctx.createGain();
     dryGain.gain.value = 1;
     wetGain.gain.value = 0;
-
-    // Straight dry bypass path when pitch === 0
     input.connect(dryGain);
     dryGain.connect(output);
 
-    // Dual-delay line overlap-add granular shifter when pitch !== 0
     const mod1Buffer = ctx.createBuffer(1, length, sampleRate);
     const mod2Buffer = ctx.createBuffer(1, length, sampleRate);
     const fade1Buffer = ctx.createBuffer(1, length, sampleRate);
     const fade2Buffer = ctx.createBuffer(1, length, sampleRate);
-
     const m1 = mod1Buffer.getChannelData(0);
     const m2 = mod2Buffer.getChannelData(0);
     const f1 = fade1Buffer.getChannelData(0);
     const f2 = fade2Buffer.getChannelData(0);
-
     const half = Math.floor(length / 2);
     const fadeSamples = Math.max(1, Math.floor(fadeTime * sampleRate));
 
     for (let i = 0; i < length; i++) {
-      // Sawtooth ramp A and 180-deg shifted sawtooth ramp B
       m1[i] = (i / length) * bufferTime;
       m2[i] = (((i + half) % length) / length) * bufferTime;
-
-      // Raised-cosine / triangle crossfade envelopes
       const phase1 = (i % length) / length;
       const phase2 = ((i + half) % length) / length;
       const dist1 = Math.min(phase1, 1 - phase1) * (length / fadeSamples);
@@ -208,7 +197,6 @@ function createPitchShifterStage(ctx: AudioContext): PitchShifterStage | null {
     const gain2 = ctx.createGain();
     gain1.gain.value = 0;
     gain2.gain.value = 0;
-
     const mod1Gain = ctx.createGain();
     const mod2Gain = ctx.createGain();
     mod1Gain.gain.value = 0;
@@ -225,15 +213,12 @@ function createPitchShifterStage(ctx: AudioContext): PitchShifterStage | null {
     const mod1Src = ctx.createBufferSource();
     mod1Src.buffer = mod1Buffer;
     mod1Src.loop = true;
-
     const mod2Src = ctx.createBufferSource();
     mod2Src.buffer = mod2Buffer;
     mod2Src.loop = true;
-
     const fade1Src = ctx.createBufferSource();
     fade1Src.buffer = fade1Buffer;
     fade1Src.loop = true;
-
     const fade2Src = ctx.createBufferSource();
     fade2Src.buffer = fade2Buffer;
     fade2Src.loop = true;
@@ -242,7 +227,6 @@ function createPitchShifterStage(ctx: AudioContext): PitchShifterStage | null {
     mod2Src.connect(mod2Gain);
     mod1Gain.connect(delay1.delayTime);
     mod2Gain.connect(delay2.delayTime);
-
     fade1Src.connect(gain1.gain);
     fade2Src.connect(gain2.gain);
 
@@ -270,17 +254,14 @@ function createPitchShifterStage(ctx: AudioContext): PitchShifterStage | null {
         mod2Gain.gain.setTargetAtTime(0, now, 0.015);
         offsetGain.gain.setTargetAtTime(0, now, 0.015);
       } else {
-        const pitchRatio = Math.pow(2, clamped / 12);
-        const rate = 1 - pitchRatio;
+        const rate = 1 - Math.pow(2, clamped / 12);
         const speedMult = rate < 0 ? -rate : rate;
         const playbackRate = Math.max(0.05, speedMult);
         const modPolarity = rate >= 0 ? 1 : -1;
-
         mod1Src.playbackRate.setTargetAtTime(playbackRate, now, 0.015);
         mod2Src.playbackRate.setTargetAtTime(playbackRate, now, 0.015);
         fade1Src.playbackRate.setTargetAtTime(playbackRate, now, 0.015);
         fade2Src.playbackRate.setTargetAtTime(playbackRate, now, 0.015);
-
         mod1Gain.gain.setTargetAtTime(modPolarity, now, 0.015);
         mod2Gain.gain.setTargetAtTime(modPolarity, now, 0.015);
         offsetGain.gain.setTargetAtTime(modPolarity < 0 ? 1 : 0, now, 0.015);
@@ -295,18 +276,7 @@ function createPitchShifterStage(ctx: AudioContext): PitchShifterStage | null {
   }
 }
 
-interface AttachedPipeline {
-  ctx: AudioContext;
-  source: MediaElementAudioSourceNode;
-  preampGain: GainNode;
-  filters: BiquadFilterNode[];
-  bassBoostFilter: BiquadFilterNode;
-  virtualizerDry: GainNode;
-  virtualizerWet: GainNode;
-  pitchStage: PitchShifterStage | null;
-}
-
-const pipelineByElement = new WeakMap<HTMLAudioElement, AttachedPipeline>();
+const pipelineByElement = new WeakMap<HTMLAudioElement, AudioDspPipeline>();
 
 function needsWebAudioGraph(settings: AudioEngineSettings): boolean {
   const eq = settings.equalizer;
@@ -321,41 +291,32 @@ function needsWebAudioGraph(settings: AudioEngineSettings): boolean {
   return hasEqActive || hasPitchShift;
 }
 
-function ensurePipeline(audio: HTMLAudioElement): AttachedPipeline | null {
+function ensurePipeline(audio: HTMLAudioElement): AudioDspPipeline | null {
   const existing = pipelineByElement.get(audio);
   if (existing) return existing;
-
   const AudioCtx =
     typeof window !== 'undefined'
       ? window.AudioContext ||
         (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext
       : undefined;
   if (!AudioCtx) return null;
-
   try {
     const ctx = new AudioCtx();
     const source = ctx.createMediaElementSource(audio);
     const preampGain = ctx.createGain();
     const filters = EQ_BAND_FREQUENCIES.map((freq, idx) => {
       const f = ctx.createBiquadFilter();
-      f.type =
-        idx === 0
-          ? 'lowshelf'
-          : idx === EQ_BAND_FREQUENCIES.length - 1
-            ? 'highshelf'
-            : 'peaking';
+      f.type = idx === 0 ? 'lowshelf' : idx === EQ_BAND_FREQUENCIES.length - 1 ? 'highshelf' : 'peaking';
       f.frequency.value = freq;
       f.Q.value = 1.4;
       f.gain.value = 0;
       return f;
     });
-
     const bassBoostFilter = ctx.createBiquadFilter();
     bassBoostFilter.type = 'lowshelf';
     bassBoostFilter.frequency.value = 85;
     bassBoostFilter.gain.value = 0;
 
-    // Stereo widener / virtualizer stage (cross-delay mid/side flavor)
     const virtualizerDry = ctx.createGain();
     const virtualizerWet = ctx.createGain();
     virtualizerDry.gain.value = 1;
@@ -371,8 +332,6 @@ function ensurePipeline(audio: HTMLAudioElement): AttachedPipeline | null {
     posGain.gain.value = 0.35;
 
     const pitchStage = createPitchShifterStage(ctx);
-
-    // Wire: source -> pitchStage -> preamp -> filters[0..9] -> bassBoost -> virtualizer -> destination
     if (pitchStage) {
       source.connect(pitchStage.input);
       pitchStage.output.connect(preampGain);
@@ -386,7 +345,6 @@ function ensurePipeline(audio: HTMLAudioElement): AttachedPipeline | null {
       head = f;
     }
     head.connect(bassBoostFilter);
-
     bassBoostFilter.connect(virtualizerDry);
     virtualizerDry.connect(ctx.destination);
 
@@ -399,7 +357,7 @@ function ensurePipeline(audio: HTMLAudioElement): AttachedPipeline | null {
     merger.connect(virtualizerWet);
     virtualizerWet.connect(ctx.destination);
 
-    const pipeline: AttachedPipeline = {
+    const pipeline: AudioDspPipeline = {
       ctx,
       source,
       preampGain,
@@ -419,21 +377,15 @@ function ensurePipeline(audio: HTMLAudioElement): AttachedPipeline | null {
 export function syncAudioDsp(audio: HTMLAudioElement | null, settings: AudioEngineSettings): void {
   if (!audio) return;
   const existing = pipelineByElement.get(audio);
-  if (!existing && !needsWebAudioGraph(settings)) {
-    return;
-  }
-
+  if (!existing && !needsWebAudioGraph(settings)) return;
   const pipeline = existing || ensurePipeline(audio);
   if (!pipeline) return;
-
   if (pipeline.ctx.state === 'suspended' && !audio.paused) {
-    void pipeline.ctx.resume().catch(() => {});
+    pipeline.ctx.resume().catch(() => {});
   }
-
   const now = pipeline.ctx.currentTime;
   const eq = settings.equalizer;
   const eqActive = settings.equalizerToUse === 'builtin' && eq.enabled;
-
   const preampLinear = eqActive ? Math.pow(10, clampNumber(eq.preampDb, -12, 12, 0) / 20) : 1;
   pipeline.preampGain.gain.setTargetAtTime(preampLinear, now, 0.02);
 
@@ -456,6 +408,6 @@ export function resumeAudioDspIfAttached(audio: HTMLAudioElement | null): void {
   if (!audio) return;
   const pipeline = pipelineByElement.get(audio);
   if (pipeline && pipeline.ctx.state === 'suspended') {
-    void pipeline.ctx.resume().catch(() => {});
+    pipeline.ctx.resume().catch(() => {});
   }
 }

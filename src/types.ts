@@ -1,7 +1,8 @@
+export type WorkspaceTab = 'audio' | 'pdf' | 'files' | 'wallpapers';
+
 export type FileCategory = 'audio' | 'pdf' | 'image' | 'video' | 'other';
 
-export interface DeviceFileEntry {
-  /** Unique stable ID derived from relative path */
+export interface FileEntry {
   id: string;
   name: string;
   relativePath: string;
@@ -11,24 +12,21 @@ export interface DeviceFileEntry {
   mimeType: string;
   category: FileCategory;
   extension: string;
-  /** Live FileSystemFileHandle when linked via File System Access API */
   handle?: FileSystemFileHandle;
-  /** Parent directory handle for write/rename/delete operations */
   parentHandle?: FileSystemDirectoryHandle;
-  /** Direct File reference (from input picker or resolved from handle) */
   file?: File;
-  /** Capacitor native WebView URL for direct internal storage files */
   nativeUrl?: string;
-  /** Native absolute path on Android internal storage */
   nativePath?: string;
-  /** Pre-scanned video pixel width when available from MediaStore */
   videoWidth?: number;
-  /** Pre-scanned video pixel height when available from MediaStore */
   videoHeight?: number;
-  /** Pre-scanned media duration in seconds */
   durationSec?: number;
-  /** Whether the video is 4K UHD (3840x2160+) */
   is4k?: boolean;
+}
+
+export interface FolderGroup {
+  folderPath: string;
+  folderName: string;
+  entries: FileEntry[];
 }
 
 export interface AudiobookBookmark {
@@ -38,71 +36,143 @@ export interface AudiobookBookmark {
   createdAt: number;
 }
 
-export interface TrackMetadata {
-  id: string; // matches DeviceFileEntry.id
-  title: string;
-  artist: string;
-  album: string;
+export interface TrackRecord {
+  id: string;
+  title?: string;
+  artist?: string;
+  album?: string;
   genre?: string;
   year?: number;
-  duration: number;
-  coverUrl?: string;
+  duration?: number;
   hasCustomCover?: boolean;
-  playCount: number;
-  lastPlayedAt: number;
-  addedAt: number;
-  isFavorite: boolean;
+  coverBlob?: Blob;
+  playCount?: number;
+  lastPlayedAt?: number;
+  addedAt?: number;
+  isFavorite?: boolean;
   resumePositionSec?: number;
   completed?: boolean;
   bookmarks?: AudiobookBookmark[];
   videoWidth?: number;
   videoHeight?: number;
   importedAt?: number;
+  originalFileDate?: number;
+  metaParserVersion?: number;
   isAudiobook?: boolean;
   lyrics?: string;
 }
 
-export type SmartPlaylistGroupBy = 'artist' | 'album' | 'genre' | 'recent-added';
+export interface TrackMetadata {
+  id: string;
+  title: string;
+  artist: string;
+  album: string;
+  genre: string;
+  year?: number;
+  duration: number;
+  hasCustomCover: boolean;
+  coverUrl?: string;
+  coverBlob?: Blob;
+  playCount: number;
+  lastPlayedAt: number;
+  addedAt: number;
+  isFavorite: boolean;
+  resumePositionSec: number;
+  completed: boolean;
+  bookmarks: AudiobookBookmark[];
+  videoWidth?: number;
+  videoHeight?: number;
+  importedAt?: number;
+  isAudiobook: boolean;
+  lyrics?: string;
+}
 
 export interface SmartPlaylistRule {
-  groupBy: SmartPlaylistGroupBy;
+  groupBy: 'artist' | 'album' | 'genre' | 'year' | 'folder' | 'favorites' | 'recent' | 'recent-added';
   value: string;
 }
 
-export interface UserPlaylist {
+export interface Playlist {
   id: string;
   name: string;
   trackIds: string[];
   createdAt: number;
   isSmart?: boolean;
   smartRule?: SmartPlaylistRule;
+  isAudiobookPlaylist?: boolean;
 }
 
 export interface WallpaperItem {
   id: string;
   name: string;
-  mimeType: string;
-  isGif: boolean;
-  isVideo: boolean;
   size: number;
+  mimeType: string;
+  blob: Blob;
+  createdAt: number;
+  isGif?: boolean;
+  isVideo?: boolean;
   width?: number;
   height?: number;
-  createdAt: number;
-  blob: Blob;
 }
 
-export type WallpaperScope = 'off' | 'global' | 'audio' | 'pdf';
+export interface WallpaperFolder {
+  id: string;
+  name: string;
+  wallpaperIds: string[];
+  createdAt: number;
+}
 
-export type WallpaperSource = 'wallpaper' | 'current-song' | 'pinned-song';
+export interface PlaylistWallpaperRule {
+  id: string;
+  playlistId: string;
+  folderId: string;
+  intervalMinutes: number;
+  order: 'sequential' | 'shuffle';
+  enabled: boolean;
+  lastRotatedAt?: number;
+}
 
 export interface WallpaperConfig {
   activeWallpaperId: string | null;
-  scope: WallpaperScope;
-  dimOpacity: number; // 0 to 90
-  blurPx: number; // 0 to 24
+  scope: 'global' | 'audio' | 'pdf' | 'off';
+  dimOpacity: number;
+  blurPx: number;
   fit: 'cover' | 'contain';
-  source?: WallpaperSource;
-  songTrackId?: string | null;
+  source: 'wallpaper' | 'song' | 'current-song' | 'pinned-song';
+  songTrackId: string | null;
+  activeFolderId?: string | null;
+  rotationEnabled?: boolean;
+  rotationIntervalMinutes?: number;
+  rotationOrder?: 'sequential' | 'shuffle';
+  rotationLastChangedAt?: number;
+  selectedPlaylistId?: string | null;
+  playlistRules?: PlaylistWallpaperRule[];
+}
+
+export interface ArtworkPalette {
+  bg: string;
+  bgSecondary: string;
+  miniBg: string;
+  isLight: boolean;
+  text: string;
+  mutedText: string;
+  subtleBorder: string;
+  trackBg: string;
+  trackFill: string;
+  pillBg: string;
+}
+
+export interface WallpaperPalette extends ArtworkPalette {
+  headerBg: string;
+  navBg: string;
+  accent: string;
+  accentLight: string;
+  accentGradientFrom: string;
+  accentGradientTo: string;
+  accentContrastText: string;
+  accentSoftBg: string;
+  accentRowBg: string;
+  accentBorder: string;
 }
 
 export type PdfThemeId =
@@ -135,74 +205,30 @@ export type PdfThemeId =
   | 'twd'
   | 'space';
 
-export type UniverseAmbientKind =
-  | 'snow-fjord'
-  | 'spice-desert'
-  | 'eclipse-embers'
-  | 'cyber-matrix'
-  | 'noir-storm'
-  | 'orbital-hud'
-  | 'candle-embers'
-  | 'bioluminescent'
-  | 'neon-rain'
-  | 'monolith-shafts'
-  | 'gothic-bats'
-  | 'clockwork-steam'
-  | 'synth-oasis'
-  | 'hextech-arcane'
-  | 'space-hologram';
-
-export type PdfReadingMode = 'single' | 'two-page' | 'continuous' | 'parchment';
+export interface PdfThemePreset {
+  id: PdfThemeId;
+  label: string;
+  emblem: string;
+  subtitle: string;
+  bgClass: string;
+  surfaceClass: string;
+  borderClass: string;
+  accentColor: string;
+  glowColor: string;
+  textColor: string;
+  canvasFilter: string;
+  pageBorder: string;
+  headerBadge: string;
+  ambientKind: string;
+  isParchmentStyle?: boolean;
+  isHologramStyle?: boolean;
+  aiPrompt: string;
+}
 
 export interface PdfBookmark {
-  id: string;
+  id?: string;
   page: number;
   label: string;
-  createdAt: number;
-}
-
-export type SavedLinkCategory = 'reference' | 'pdf-source' | 'study' | 'voice-ai' | 'other';
-
-export interface SavedLinkItem {
-  id: string;
-  title: string;
-  url: string;
-  category: SavedLinkCategory;
-  notes?: string;
-  linkedPdfId?: string;
-  createdAt: number;
-}
-
-export type GeminiTtsVoiceName =
-  | 'Kore'
-  | 'Zephyr'
-  | 'Puck'
-  | 'Charon'
-  | 'Fenrir'
-  | 'Aoede'
-  | 'Leda'
-  | 'Orus'
-  | 'Sulafat'
-  | 'Gacrux'
-  | 'Umbriel'
-  | 'Despina'
-  | 'Vindemiatrix'
-  | 'Enceladus'
-  | 'Algieba';
-
-export type VoiceReaderEngine = 'gemini-tts' | 'device-tts' | 'custom-url';
-
-export interface AiVoiceReaderProfile {
-  id: string;
-  name: string;
-  engine: VoiceReaderEngine;
-  voiceName: string;
-  stylePrompt: string;
-  rate: number;
-  language?: string;
-  customEndpointUrl?: string;
-  notes?: string;
-  isBuiltIn?: boolean;
   createdAt: number;
 }
 
@@ -211,34 +237,54 @@ export interface PdfDocState {
   starred: boolean;
   lastOpenedAt: number;
   lastLeftAt?: number;
-  readingDurationSec?: number;
-  voicePositionSec?: number;
-  scrollRatio?: number;
+  addedAt?: number;
   currentPage: number;
   totalPages: number;
   zoom: number;
-  readingMode?: PdfReadingMode;
-  bookmarks?: PdfBookmark[];
   thumbnailUrl?: string;
+  bookmarks?: PdfBookmark[];
+  scrollRatio?: number;
+  readingMode?: 'single' | 'two-page' | 'continuous' | 'parchment' | 'page-flip' | 'book' | 'hologram';
+  voicePositionSec?: number;
+  readingDurationSec?: number;
   author?: string;
+  year?: number;
   tags?: string[];
   summaryNotes?: string;
-  year?: number;
-  addedAt?: number;
 }
 
-export interface PermissionState {
-  musicAndAudio: boolean;
-  photosAndVideos: boolean;
-  allFilesAccess: boolean;
-  realTimeSyncEnabled: boolean;
-  displayOverOtherApps: boolean;
+export type SavedLinkCategory = 'reference' | 'pdf-source' | 'study' | 'voice-ai' | 'other';
+
+export interface SavedLink {
+  id: string;
+  title: string;
+  url: string;
+  category: SavedLinkCategory;
+  linkedPdfId?: string;
+  notes?: string;
+  createdAt: number;
+}
+
+export type AiVoiceEngine = 'gemini-tts' | 'device-tts' | 'custom-url';
+
+export interface VoiceReaderProfile {
+  id: string;
+  name: string;
+  engine: AiVoiceEngine;
+  voiceName: string;
+  stylePrompt: string;
+  rate: number;
+  language: string;
+  customEndpointUrl?: string;
+  notes?: string;
+  isBuiltIn: boolean;
+  createdAt: number;
 }
 
 export interface GestureLockSettings {
   enabled: boolean;
-  patternHash: string | null;
-  patternSalt: string | null;
+  patternHash: string;
+  patternSalt: string;
   patternLength: number;
   lockPdfReader: boolean;
   lockSensitiveFolders: boolean;
@@ -246,66 +292,45 @@ export interface GestureLockSettings {
   autoLockMinutes: number;
 }
 
-export type MainWorkspace = 'audio' | 'pdf' | 'files' | 'wallpapers';
-
-export type AudioSubTab =
-  | 'songs'
-  | 'audiobooks'
-  | 'recent'
-  | 'queue'
-  | 'playing'
-  | 'library'
-  | 'folders'
-  | 'artists'
-  | 'albums'
-  | 'videos'
-  | 'search';
-
-export type AudioLibraryFilter =
-  | 'all'
-  | 'favorites'
-  | 'recent-added'
-  | 'recent-played'
-  | 'most-played'
-  | 'not-played';
-
-export type AmbientAudioPlayMode = 'with-audiobook' | 'while-playing' | 'always';
-
-export interface AmbientAudioConfig {
-  enabled: boolean;
-  trackId: string | null;
-  volume: number; // 0 to 1
-  loop: boolean;
-  playbackRate: number; // 0.5 to 1.5
-  playMode: AmbientAudioPlayMode;
+export interface PermissionsState {
+  musicAndAudio: boolean;
+  photosAndVideos: boolean;
+  allFilesAccess: boolean;
+  realTimeSyncEnabled: boolean;
+  displayOverOtherApps: boolean;
 }
 
-export type AudioFocusLevel = 1 | 2 | 3 | 4;
+export type SortField = 'folder' | 'alpha' | 'dateAdded' | 'year' | 'size' | 'plays';
+export type SortDirection = 'asc' | 'desc';
 
-export type AudioDecoderChoice = 'system' | 'ffmpeg' | 'hybrid';
+export interface SortState {
+  field: SortField;
+  direction: SortDirection;
+}
 
+export type DecoderChoice = 'system' | 'ffmpeg' | 'hybrid';
 export type EqualizerSource = 'builtin' | 'system';
 
 export interface EqualizerConfig {
   enabled: boolean;
   preset: string;
-  preampDb: number; // -12 to +12
-  bandsDb: number[]; // 10 bands: 31Hz..16kHz (-12 to +12)
-  bassBoost: number; // 0 to 100
-  virtualizer: number; // 0 to 100
+  preampDb: number;
+  bandsDb: number[];
+  bassBoost: number;
+  virtualizer: number;
 }
 
 export interface AudioEngineSettings {
-  playbackSpeed: number; // 0.5 to 2.5
-  pitchSemitones: number; // -12 to +12
+  playbackSpeed: number;
+  pitchSemitones: number;
   preservePitch: boolean;
-  audioFocusLevel: AudioFocusLevel;
+  audioFocusLevel: 1 | 2 | 3 | 4;
   gaplessPlayback: boolean;
   fadeInEnabled: boolean;
-  fadeInMs: number; // 0 to 15000
+  fadeInMs: number;
   fadeOutEnabled: boolean;
-  fadeOutMs: number; // 0 to 15000
-  decoder: AudioDecoderChoice;
+  fadeOutMs: number;
+  decoder: DecoderChoice;
   equalizerToUse: EqualizerSource;
   equalizer: EqualizerConfig;
   disallowPlayAtZeroVolume: boolean;
@@ -313,3 +338,59 @@ export interface AudioEngineSettings {
   resumeWhenUnmuted: boolean;
 }
 
+export interface AmbientAudioConfig {
+  enabled: boolean;
+  trackId: string | null;
+  volume: number;
+  loop: boolean;
+  playbackRate: number;
+  playMode: 'with-audiobook' | 'while-playing' | 'always';
+}
+
+export interface FallbackFileRecord {
+  id: string;
+  name: string;
+  relativePath: string;
+  folderPath: string;
+  size: number;
+  lastModified: number;
+  mimeType: string;
+  blob: Blob;
+}
+
+export interface CachedLibrarySnapshot {
+  entries: FileEntry[];
+  folders: string[];
+  source: 'native' | 'fs';
+  rootName?: string;
+  updatedAt: number;
+}
+
+export interface LyricLine {
+  timeSec: number | null;
+  text: string;
+}
+
+export interface ParsedLyrics {
+  hasTimestamps: boolean;
+  lines: LyricLine[];
+  rawText: string;
+}
+
+export interface SubtitleCue {
+  id: number;
+  startSec: number;
+  endSec: number;
+  text: string;
+}
+
+export interface SubtitleTrack {
+  id: string;
+  videoId?: string;
+  label: string;
+  fileName: string;
+  rawText: string;
+  format?: 'srt' | 'vtt' | 'ass';
+  createdAt?: number;
+  cues?: SubtitleCue[];
+}

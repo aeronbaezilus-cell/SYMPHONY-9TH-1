@@ -1,19 +1,4 @@
-export interface SubtitleCue {
-  id: number;
-  startSec: number;
-  endSec: number;
-  text: string;
-}
-
-export interface StoredSubtitleTrack {
-  id: string;
-  videoId: string;
-  label: string;
-  fileName: string;
-  rawText: string;
-  format: 'srt' | 'vtt' | 'ass';
-  createdAt: number;
-}
+import type { SubtitleCue } from '../types';
 
 function decodeHtmlEntities(input: string): string {
   return input
@@ -32,7 +17,7 @@ function stripSubtitleMarkup(text: string): string {
       .replace(/\\N|\\n/g, '\n')
       .replace(/\\h/g, ' ')
       .replace(/<\/?(?:b|i|u|s|font|c|ruby|rt|v|lang)[^>]*>/gi, '')
-      .replace(/<[^>]+>/g, '')
+      .replace(/<[^>]+>/g, ''),
   )
     .split('\n')
     .map((line) => line.trim())
@@ -58,7 +43,7 @@ function parseTimestampSec(raw: string): number {
   return parseFloat(clean) || 0;
 }
 
-export function detectSubtitleFormat(rawText: string, fileName = ''): 'srt' | 'vtt' | 'ass' {
+export function detectSubtitleFormat(rawText: string, fileName = ''): 'ass' | 'vtt' | 'srt' {
   const lower = fileName.toLowerCase();
   if (lower.endsWith('.ass') || lower.endsWith('.ssa')) return 'ass';
   if (lower.endsWith('.vtt')) return 'vtt';
@@ -69,18 +54,7 @@ export function detectSubtitleFormat(rawText: string, fileName = ''): 'srt' | 'v
 
 function parseAssSubtitles(normalized: string): SubtitleCue[] {
   const lines = normalized.split('\n');
-  let formatCols: string[] = [
-    'Layer',
-    'Start',
-    'End',
-    'Style',
-    'Name',
-    'MarginL',
-    'MarginR',
-    'MarginV',
-    'Effect',
-    'Text',
-  ];
+  let formatCols = ['Layer', 'Start', 'End', 'Style', 'Name', 'MarginL', 'MarginR', 'MarginV', 'Effect', 'Text'];
   let inEvents = false;
   const cues: SubtitleCue[] = [];
   let idx = 1;
@@ -111,7 +85,6 @@ function parseAssSubtitles(normalized: string): SubtitleCue[] {
         cursor = comma + 1;
       }
       fields.push(payload.slice(cursor));
-
       const startIdx = formatCols.findIndex((c) => c.toLowerCase() === 'start');
       const endIdx = formatCols.findIndex((c) => c.toLowerCase() === 'end');
       const textIdx = formatCols.findIndex((c) => c.toLowerCase() === 'text');
@@ -123,72 +96,44 @@ function parseAssSubtitles(normalized: string): SubtitleCue[] {
       }
     }
   }
-
   return cues.sort((a, b) => a.startSec - b.startSec);
 }
 
 export function parseSubtitleText(rawText: string, fileName = ''): SubtitleCue[] {
   const normalized = rawText.replace(/^\uFEFF/, '').replace(/\r\n?/g, '\n');
-  const format = detectSubtitleFormat(normalized, fileName);
-  if (format === 'ass') {
+  if (detectSubtitleFormat(normalized, fileName) === 'ass') {
     return parseAssSubtitles(normalized);
   }
-
   const blocks = normalized.split(/\n{2,}/);
   const cues: SubtitleCue[] = [];
   let idx = 1;
-
   for (const block of blocks) {
     const lines = block
       .split('\n')
       .map((l) => l.trimEnd())
       .filter((l) => l.trim().length > 0);
     if (lines.length === 0) continue;
-
-    // Skip WEBVTT header / NOTE / STYLE / REGION blocks
     const first = lines[0].trim();
-    if (
-      /^WEBVTT/i.test(first) ||
-      /^NOTE\b/i.test(first) ||
-      /^STYLE\b/i.test(first) ||
-      /^REGION\b/i.test(first)
-    ) {
+    if (/^WEBVTT/i.test(first) || /^NOTE\b/i.test(first) || /^STYLE\b/i.test(first) || /^REGION\b/i.test(first)) {
       continue;
     }
-
     const timingLineIdx = lines.findIndex((l) => l.includes('-->'));
     if (timingLineIdx === -1) continue;
-
     const timingLine = lines[timingLineIdx];
     const arrowIdx = timingLine.indexOf('-->');
     const startRaw = timingLine.slice(0, arrowIdx).trim();
-    const afterArrow = timingLine.slice(arrowIdx + 3).trim();
-    // Strip WebVTT cue settings (e.g. align:start position:0%)
-    const endRaw = afterArrow.split(/\s+/)[0] || '';
-
+    const endRaw = timingLine.slice(arrowIdx + 3).trim().split(/\s+/)[0] || '';
     const startSec = parseTimestampSec(startRaw);
     const endSec = parseTimestampSec(endRaw);
-    const rawBody = lines.slice(timingLineIdx + 1).join('\n');
-    const text = stripSubtitleMarkup(rawBody);
-
+    const text = stripSubtitleMarkup(lines.slice(timingLineIdx + 1).join('\n'));
     if (text && Number.isFinite(startSec) && Number.isFinite(endSec) && endSec >= startSec) {
-      cues.push({
-        id: idx++,
-        startSec,
-        endSec,
-        text,
-      });
+      cues.push({ id: idx++, startSec, endSec, text });
     }
   }
-
   return cues.sort((a, b) => a.startSec - b.startSec);
 }
 
-export function findActiveSubtitleCues(
-  cues: SubtitleCue[],
-  videoTimeSec: number,
-  delaySec = 0
-): SubtitleCue[] {
+export function findActiveSubtitleCues(cues: SubtitleCue[], videoTimeSec: number, delaySec = 0): SubtitleCue[] {
   if (cues.length === 0) return [];
   const t = videoTimeSec - delaySec;
   return cues.filter((c) => t >= c.startSec && t <= c.endSec);

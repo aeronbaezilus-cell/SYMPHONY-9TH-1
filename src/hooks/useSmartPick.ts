@@ -1,40 +1,41 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import type React from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 
-interface UseSmartPickOptions {
-  /** Ordered list of currently visible selectable IDs for contiguous range interpolation */
-  orderedIds: string[];
-  /** Optional key that resets active drag/long-press cleanly when switching lists/tabs */
-  scopeKey?: string;
+interface DragState {
+  anchorIdx: number;
+  op: 'select' | 'deselect';
+  baseSet: Set<string>;
+  scrollEl: HTMLElement | null;
+  lastX: number;
+  lastY: number;
 }
 
-export function useSmartPick({ orderedIds, scopeKey }: UseSmartPickOptions) {
+export function useSmartPick({
+  orderedIds,
+  scopeKey,
+}: {
+  orderedIds: string[];
+  scopeKey: string;
+}) {
   const [pickMode, setPickMode] = useState(false);
   const [pickedIds, setPickedIds] = useState<string[]>([]);
   const [isDraggingPick, setIsDraggingPick] = useState(false);
 
-  const orderedIdsRef = useRef<string[]>(orderedIds);
+  const orderedIdsRef = useRef(orderedIds);
   orderedIdsRef.current = orderedIds;
 
   const pickedSet = useMemo(() => new Set(pickedIds), [pickedIds]);
-  const pickedSetRef = useRef<Set<string>>(pickedSet);
+  const pickedSetRef = useRef(pickedSet);
   pickedSetRef.current = pickedSet;
 
   const isDraggingPickRef = useRef(false);
-  const dragStateRef = useRef<{
-    anchorIdx: number;
-    op: 'select' | 'deselect';
-    baseSet: Set<string>;
-    scrollEl: HTMLElement | null;
-    lastX: number;
-    lastY: number;
-  } | null>(null);
-
+  const dragStateRef = useRef<DragState | null>(null);
   const longPressTimerRef = useRef<number | null>(null);
   const longPressStartRef = useRef<{
     id: string;
     x: number;
     y: number;
-    targetEl: HTMLElement | null;
+    targetEl: HTMLElement;
   } | null>(null);
   const suppressNextClickRef = useRef(false);
   const autoScrollRafRef = useRef<number | null>(null);
@@ -54,9 +55,6 @@ export function useSmartPick({ orderedIds, scopeKey }: UseSmartPickOptions) {
     }
   }, []);
 
-  // Prune IDs that no longer exist in current scope when scope changes?
-  // Wait: keep selection if user searches/scrolls inside same workspace,
-  // only cancel any active finger-drag when scopeKey changes.
   useEffect(() => {
     clearLongPress();
     stopAutoScroll();
@@ -69,10 +67,12 @@ export function useSmartPick({ orderedIds, scopeKey }: UseSmartPickOptions) {
     let cur = el;
     while (cur && cur !== document.body) {
       const style = window.getComputedStyle(cur);
-      const canScrollY =
+      if (
         (style.overflowY === 'auto' || style.overflowY === 'scroll') &&
-        cur.scrollHeight > cur.clientHeight + 4;
-      if (canScrollY) return cur;
+        cur.scrollHeight > cur.clientHeight + 4
+      ) {
+        return cur;
+      }
       cur = cur.parentElement;
     }
     return null;
@@ -82,18 +82,14 @@ export function useSmartPick({ orderedIds, scopeKey }: UseSmartPickOptions) {
     const drag = dragStateRef.current;
     const ids = orderedIdsRef.current;
     if (!drag || hitIdx < 0 || hitIdx >= ids.length) return;
-
     const lo = Math.min(drag.anchorIdx, hitIdx);
     const hi = Math.max(drag.anchorIdx, hitIdx);
     const next = new Set(drag.baseSet);
     for (let i = lo; i <= hi; i += 1) {
       const id = ids[i];
       if (!id) continue;
-      if (drag.op === 'select') {
-        next.add(id);
-      } else {
-        next.delete(id);
-      }
+      if (drag.op === 'select') next.add(id);
+      else next.delete(id);
     }
     setPickedIds(Array.from(next));
   }, []);
@@ -101,9 +97,8 @@ export function useSmartPick({ orderedIds, scopeKey }: UseSmartPickOptions) {
   const hitTestPickIndex = useCallback((clientX: number, clientY: number): number => {
     const ids = orderedIdsRef.current;
     if (ids.length === 0) return -1;
-
-    const el = document.elementFromPoint(clientX, clientY) as HTMLElement | null;
-    const rowEl = el?.closest('[data-pick-id]') as HTMLElement | null;
+    const el = document.elementFromPoint(clientX, clientY);
+    const rowEl = el?.closest('[data-pick-id]');
     if (rowEl) {
       const id = rowEl.getAttribute('data-pick-id');
       if (id) {
@@ -111,9 +106,7 @@ export function useSmartPick({ orderedIds, scopeKey }: UseSmartPickOptions) {
         if (idx >= 0) return idx;
       }
     }
-
-    // Fallback: clamp to nearest visible row vertically inside the active scroll container
-    const allRowEls = document.querySelectorAll<HTMLElement>('[data-pick-id]');
+    const allRowEls = document.querySelectorAll('[data-pick-id]');
     let bestIdx = -1;
     let bestDist = Infinity;
     for (let i = 0; i < allRowEls.length; i += 1) {
@@ -121,7 +114,11 @@ export function useSmartPick({ orderedIds, scopeKey }: UseSmartPickOptions) {
       const rect = candidate.getBoundingClientRect();
       if (rect.height <= 0) continue;
       const dist =
-        clientY < rect.top ? rect.top - clientY : clientY > rect.bottom ? clientY - rect.bottom : 0;
+        clientY < rect.top
+          ? rect.top - clientY
+          : clientY > rect.bottom
+          ? clientY - rect.bottom
+          : 0;
       if (dist < bestDist) {
         const id = candidate.getAttribute('data-pick-id');
         const idx = id ? ids.indexOf(id) : -1;
@@ -153,7 +150,6 @@ export function useSmartPick({ orderedIds, scopeKey }: UseSmartPickOptions) {
         const strength = Math.min(1, (drag.lastY - bottomThreshold) / 68);
         delta = Math.round(4 + strength * 11);
       }
-
       if (delta !== 0) {
         const before = drag.scrollEl.scrollTop;
         drag.scrollEl.scrollTop = before + delta;
@@ -169,14 +165,11 @@ export function useSmartPick({ orderedIds, scopeKey }: UseSmartPickOptions) {
 
   const beginDragAtId = useCallback(
     (id: string, clientX: number, clientY: number, sourceEl: HTMLElement | null) => {
-      const ids = orderedIdsRef.current;
-      const anchorIdx = ids.indexOf(id);
+      const anchorIdx = orderedIdsRef.current.indexOf(id);
       if (anchorIdx < 0) return;
-
       const baseSet = new Set(pickedSetRef.current);
       const op: 'select' | 'deselect' = baseSet.has(id) ? 'deselect' : 'select';
       const scrollEl = findScrollableParent(sourceEl);
-
       dragStateRef.current = {
         anchorIdx,
         op,
@@ -208,16 +201,13 @@ export function useSmartPick({ orderedIds, scopeKey }: UseSmartPickOptions) {
     }
   }, [clearLongPress, stopAutoScroll]);
 
-  // Global non-passive touchmove + mousemove listeners during active drag-picking
   useEffect(() => {
     const onTouchMove = (e: TouchEvent) => {
       if (longPressStartRef.current && e.touches.length === 1 && !isDraggingPickRef.current) {
         const t = e.touches[0];
         const dx = Math.abs(t.clientX - longPressStartRef.current.x);
         const dy = Math.abs(t.clientY - longPressStartRef.current.y);
-        if (dx > 8 || dy > 8) {
-          clearLongPress();
-        }
+        if (dx > 8 || dy > 8) clearLongPress();
       }
       if (!isDraggingPickRef.current || e.touches.length === 0) return;
       if (e.cancelable) e.preventDefault();
@@ -234,9 +224,7 @@ export function useSmartPick({ orderedIds, scopeKey }: UseSmartPickOptions) {
       if (longPressStartRef.current && !isDraggingPickRef.current) {
         const dx = Math.abs(e.clientX - longPressStartRef.current.x);
         const dy = Math.abs(e.clientY - longPressStartRef.current.y);
-        if (dx > 8 || dy > 8) {
-          clearLongPress();
-        }
+        if (dx > 8 || dy > 8) clearLongPress();
       }
       if (!isDraggingPickRef.current) return;
       if (dragStateRef.current) {
@@ -264,100 +252,8 @@ export function useSmartPick({ orderedIds, scopeKey }: UseSmartPickOptions) {
   }, [applyRangeAtIndex, clearLongPress, endDrag, hitTestPickIndex]);
 
   const togglePicked = useCallback((id: string) => {
-    setPickedIds((prev) =>
-      prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]
-    );
+    setPickedIds((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]));
   }, []);
-
-  const togglePickMode = useCallback(() => {
-    setPickMode((prev) => {
-      const next = !prev;
-      if (!next) {
-        setPickedIds([]);
-      }
-      return next;
-    });
-  }, []);
-
-  const exitPickMode = useCallback(() => {
-    clearLongPress();
-    stopAutoScroll();
-    isDraggingPickRef.current = false;
-    dragStateRef.current = null;
-    setIsDraggingPick(false);
-    setPickMode(false);
-    setPickedIds([]);
-  }, [clearLongPress, stopAutoScroll]);
-
-  const selectAllVisible = useCallback(() => {
-    setPickMode(true);
-    setPickedIds((prev) => {
-      const next = new Set(prev);
-      for (const id of orderedIdsRef.current) next.add(id);
-      return Array.from(next);
-    });
-  }, []);
-
-  const deselectAll = useCallback(() => {
-    setPickedIds([]);
-  }, []);
-
-  /** Touch/mouse handlers for the dedicated left Check Rail (drag immediately without long-press) */
-  const handleRailTouchStart = useCallback(
-    (id: string, e: React.TouchEvent<HTMLElement>) => {
-      if (e.touches.length !== 1) return;
-      e.stopPropagation();
-      const t = e.touches[0];
-      beginDragAtId(id, t.clientX, t.clientY, e.currentTarget);
-    },
-    [beginDragAtId]
-  );
-
-  const handleRailMouseDown = useCallback(
-    (id: string, e: React.MouseEvent<HTMLElement>) => {
-      if (e.button !== 0) return;
-      e.stopPropagation();
-      beginDragAtId(id, e.clientX, e.clientY, e.currentTarget);
-    },
-    [beginDragAtId]
-  );
-
-  /** Long-press handlers for any row body (press 300ms + slide finger to pick a dozen items!) */
-  const handleRowTouchStart = useCallback(
-    (id: string, e: React.TouchEvent<HTMLElement>) => {
-      if (e.touches.length !== 1) return;
-      const target = e.target as HTMLElement | null;
-      if (target?.closest('[data-pick-rail="true"], button[data-no-longpress="true"]')) {
-        return;
-      }
-      const t = e.touches[0];
-      const currentEl = e.currentTarget;
-      clearLongPress();
-      longPressStartRef.current = {
-        id,
-        x: t.clientX,
-        y: t.clientY,
-        targetEl: currentEl,
-      };
-      longPressTimerRef.current = window.setTimeout(() => {
-        const pending = longPressStartRef.current;
-        if (!pending || pending.id !== id) return;
-        longPressTimerRef.current = null;
-        longPressStartRef.current = null;
-        try {
-          navigator.vibrate?.(18);
-        } catch {
-          // ignore unsupported vibration
-        }
-        beginDragAtId(id, pending.x, pending.y, pending.targetEl);
-      }, 300);
-    },
-    [beginDragAtId, clearLongPress]
-  );
-
-  const handleRowTouchEnd = useCallback(() => {
-    clearLongPress();
-  }, [clearLongPress]);
 
   return {
     pickMode,
@@ -366,15 +262,83 @@ export function useSmartPick({ orderedIds, scopeKey }: UseSmartPickOptions) {
     isDraggingPick,
     isDraggingPickRef,
     suppressNextClickRef,
-    togglePickMode,
-    exitPickMode,
+    togglePickMode: useCallback(() => {
+      setPickMode((prev) => {
+        const next = !prev;
+        if (!next) setPickedIds([]);
+        return next;
+      });
+    }, []),
+    exitPickMode: useCallback(() => {
+      clearLongPress();
+      stopAutoScroll();
+      isDraggingPickRef.current = false;
+      dragStateRef.current = null;
+      setIsDraggingPick(false);
+      setPickMode(false);
+      setPickedIds([]);
+    }, [clearLongPress, stopAutoScroll]),
     togglePicked,
-    selectAllVisible,
-    deselectAll,
-    handleRailTouchStart,
-    handleRailMouseDown,
-    handleRowTouchStart,
-    handleRowTouchEnd,
+    selectAllVisible: useCallback(() => {
+      setPickMode(true);
+      setPickedIds((prev) => {
+        const next = new Set(prev);
+        for (const id of orderedIdsRef.current) next.add(id);
+        return Array.from(next);
+      });
+    }, []),
+    deselectAll: useCallback(() => {
+      setPickedIds([]);
+    }, []),
+    handleRailTouchStart: useCallback(
+      (id: string, e: React.TouchEvent<HTMLElement>) => {
+        if (e.touches.length !== 1) return;
+        e.stopPropagation();
+        const t = e.touches[0];
+        beginDragAtId(id, t.clientX, t.clientY, e.currentTarget);
+      },
+      [beginDragAtId]
+    ),
+    handleRailMouseDown: useCallback(
+      (id: string, e: React.MouseEvent<HTMLElement>) => {
+        if (e.button !== 0) return;
+        e.stopPropagation();
+        beginDragAtId(id, e.clientX, e.clientY, e.currentTarget);
+      },
+      [beginDragAtId]
+    ),
+    handleRowTouchStart: useCallback(
+      (id: string, e: React.TouchEvent<HTMLElement>) => {
+        if (e.touches.length !== 1) return;
+        const target = e.target as HTMLElement | null;
+        if (target?.closest('[data-pick-rail="true"], button[data-no-longpress="true"]')) return;
+        const t = e.touches[0];
+        const currentEl = e.currentTarget;
+        clearLongPress();
+        longPressStartRef.current = {
+          id,
+          x: t.clientX,
+          y: t.clientY,
+          targetEl: currentEl,
+        };
+        longPressTimerRef.current = window.setTimeout(() => {
+          const pending = longPressStartRef.current;
+          if (!pending || pending.id !== id) return;
+          longPressTimerRef.current = null;
+          longPressStartRef.current = null;
+          try {
+            navigator.vibrate?.(18);
+          } catch {
+            // Ignore vibration error
+          }
+          beginDragAtId(id, pending.x, pending.y, pending.targetEl);
+        }, 300);
+      },
+      [beginDragAtId, clearLongPress]
+    ),
+    handleRowTouchEnd: useCallback(() => {
+      clearLongPress();
+    }, [clearLongPress]),
     setPickedIds,
   };
 }

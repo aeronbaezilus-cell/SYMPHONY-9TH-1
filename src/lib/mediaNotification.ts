@@ -1,93 +1,63 @@
-// Unified Android Media Notification + Lock Screen Artwork Manager
-// Bridges standard Web MediaSession API (for Android Chrome / PWA Lock Screen & Notification)
-// AND native Capacitor Android MediaNotificationPlugin (for full-screen lock screen art in APK).
+import type { DecoderChoice } from '../types';
+import { Capacitor } from './pwaNoop';
 
-export interface NativeMediaControllerStatus {
-  controllerConfigured: boolean;
-  preferHardwareDecoder: boolean;
-  decoderMode: 'HW' | 'HW+' | 'SW';
-  supports4kHardwareDecoding: boolean;
-  preferred4kDecoder: string;
-  decoders4K: string[];
-}
-
-interface NativeMediaPlugin {
-  updateMedia: (options: {
+interface MediaNotificationPlugin {
+  updateMedia: (opts: {
     title: string;
     artist: string;
     album: string;
     isPlaying: boolean;
-    isFavorite?: boolean;
+    isFavorite: boolean;
     durationMs: number;
     positionMs: number;
-    playbackRate?: number;
+    playbackRate: number;
     artworkBase64?: string;
-    preferHardwareDecoder?: boolean;
-    isVideo?: boolean;
-  }) => Promise<void>;
-  configureMediaController?: (options: {
     preferHardwareDecoder: boolean;
-    decoderMode: 'HW' | 'HW+' | 'SW';
-    isVideo?: boolean;
-    is4k?: boolean;
-    videoWidth?: number;
-    videoHeight?: number;
-    title?: string;
-  }) => Promise<Partial<NativeMediaControllerStatus>>;
-  updatePosition?: (options: {
+    isVideo: boolean;
+  }) => Promise<void>;
+  configureMediaController?: (opts: {
+    preferHardwareDecoder: boolean;
+    decoderMode: string;
+    isVideo: boolean;
+    is4k: boolean;
+    videoWidth: number;
+    videoHeight: number;
+    title: string;
+  }) => Promise<{
+    controllerConfigured?: boolean;
+    preferHardwareDecoder?: boolean;
+    decoderMode?: string;
+    supports4kHardwareDecoding?: boolean;
+    preferred4kDecoder?: string;
+    decoders4K?: string[];
+  }>;
+  updatePosition?: (opts: {
     isPlaying: boolean;
     durationMs: number;
     positionMs: number;
-    playbackRate?: number;
+    playbackRate: number;
   }) => Promise<void>;
-  setAudioFocusConfig?: (options: { level: number; isPlaying: boolean }) => Promise<{
-    level: number;
-    hasFocus: boolean;
-  }>;
-  getSystemVolume?: () => Promise<{
-    volume: number;
-    maxVolume: number;
-    ratio: number;
-    isMuted: boolean;
-  }>;
-  openSystemEqualizer?: () => Promise<{ opened: boolean }>;
-  setFloatingOverlay?: (options: { enabled: boolean }) => Promise<void>;
+  setFloatingOverlay?: (opts: { enabled: boolean }) => Promise<void>;
   clearMedia: () => Promise<void>;
+  setAudioFocusConfig?: (opts: { level: 1 | 2 | 3 | 4; isPlaying: boolean }) => Promise<void>;
+  getSystemVolume?: () => Promise<{ isMuted?: boolean; ratio?: number }>;
+  openSystemEqualizer?: () => Promise<{ opened?: boolean }>;
   addListener?: (
-    eventName: 'mediaAction' | 'systemVolume',
-    listener: (data: {
-      action?: string;
-      positionMs?: number;
-      volume?: number;
-      maxVolume?: number;
-      ratio?: number;
-      isMuted?: boolean;
-    }) => void
-  ) => Promise<{ remove: () => Promise<void> }> | { remove: () => Promise<void> };
+    event: string,
+    cb: (evt: Record<string, unknown>) => void
+  ) => Promise<{ remove: () => void }> | { remove: () => void };
 }
 
-function getNativeMediaPlugin(): NativeMediaPlugin | null {
+function getNativeMediaPlugin(): MediaNotificationPlugin | null {
   if (typeof window === 'undefined') return null;
-  const cap = (
-    window as unknown as {
-      Capacitor?: {
-        isNativePlatform?: () => boolean;
-        Plugins?: { MediaNotification?: NativeMediaPlugin };
-      };
-    }
-  ).Capacitor;
-  if (!cap?.Plugins?.MediaNotification) return null;
-  if (typeof cap.isNativePlatform === 'function' && !cap.isNativePlatform()) return null;
-  return cap.Plugins.MediaNotification;
+  if (!Capacitor.isNativePlatform()) return null;
+  const plugins = Capacitor.getPlugins();
+  return (plugins.MediaNotification as unknown as MediaNotificationPlugin) || null;
 }
 
 const cachedArtworkDataUrl = new WeakMap<Blob, string>();
 let fallbackArtworkDataUrlCache: string | null = null;
 
-/**
- * Generates a crisp dark Symphony No. 9 square album badge when a track has no embedded/folder art,
- * preventing Android SystemUI from falling back to a blank cream square.
- */
 export function getFallbackLockScreenArtworkDataUrl(): string | null {
   if (fallbackArtworkDataUrlCache) return fallbackArtworkDataUrlCache;
   if (typeof document === 'undefined') return null;
@@ -106,29 +76,19 @@ export function getFallbackLockScreenArtworkDataUrl(): string | null {
     ctx.fillStyle = grad;
     ctx.fillRect(0, 0, size, size);
 
-    const glow = ctx.createRadialGradient(
-      size * 0.5,
-      size * 0.5,
-      size * 0.05,
-      size * 0.5,
-      size * 0.5,
-      size * 0.44
-    );
+    const glow = ctx.createRadialGradient(size * 0.5, size * 0.5, size * 0.05, size * 0.5, size * 0.5, size * 0.44);
     glow.addColorStop(0, 'rgba(249, 115, 22, 0.28)');
     glow.addColorStop(1, 'rgba(249, 115, 22, 0)');
     ctx.fillStyle = glow;
     ctx.fillRect(0, 0, size, size);
 
-    // Draw clean music note glyph in warm amber
     ctx.fillStyle = '#fde68a';
     ctx.strokeStyle = '#fde68a';
     ctx.lineCap = 'round';
     ctx.lineJoin = 'round';
-
     ctx.beginPath();
     ctx.ellipse(214, 338, 38, 28, -0.35, 0, Math.PI * 2);
     ctx.fill();
-
     ctx.lineWidth = 22;
     ctx.beginPath();
     ctx.moveTo(242, 330);
@@ -150,15 +110,9 @@ export function getCachedLockScreenArtworkDataUrl(blob?: Blob | null): string | 
   return cachedArtworkDataUrl.get(blob) || null;
 }
 
-/**
- * Converts a cover Blob into a compact, fast square JPEG Data URL (`384x384`) so
- * Android SystemUI (Lock Screen & Media Notification) receives artwork in <10ms
- * without Binder IPC stalls.
- */
 export async function blobToLockScreenDataUrl(blob: Blob): Promise<string | null> {
   const existing = cachedArtworkDataUrl.get(blob);
   if (existing) return existing;
-
   try {
     const objUrl = URL.createObjectURL(blob);
     try {
@@ -168,25 +122,20 @@ export async function blobToLockScreenDataUrl(blob: Blob): Promise<string | null
         el.onerror = () => reject(new Error('Failed to decode cover art'));
         el.src = objUrl;
       });
-
       const targetSize = 720;
       const canvas = document.createElement('canvas');
       canvas.width = targetSize;
       canvas.height = targetSize;
       const ctx = canvas.getContext('2d');
       if (!ctx) return null;
-
-      // Center-crop square cover so lock-screen wallpaper fills edge-to-edge cleanly
       const scale = Math.max(targetSize / img.naturalWidth, targetSize / img.naturalHeight);
       const drawW = img.naturalWidth * scale;
       const drawH = img.naturalHeight * scale;
       const dx = (targetSize - drawW) / 2;
       const dy = (targetSize - drawH) / 2;
-
       ctx.fillStyle = '#09090b';
       ctx.fillRect(0, 0, targetSize, targetSize);
       ctx.drawImage(img, dx, dy, drawW, drawH);
-
       const dataUrl = canvas.toDataURL('image/jpeg', 0.9);
       cachedArtworkDataUrl.set(blob, dataUrl);
       return dataUrl;
@@ -208,7 +157,7 @@ export async function syncAndroidMediaNotification(params: {
   positionSec: number;
   playbackRate?: number;
   artworkDataUrl?: string | null;
-}) {
+}): Promise<void> {
   const {
     title,
     artist,
@@ -220,7 +169,6 @@ export async function syncAndroidMediaNotification(params: {
     playbackRate = 1,
     artworkDataUrl,
   } = params;
-
   const resolvedArtist = artist && artist.trim() ? artist : '<unknown>';
   const resolvedArtwork = artworkDataUrl || getFallbackLockScreenArtworkDataUrl();
 
@@ -237,7 +185,6 @@ export async function syncAndroidMediaNotification(params: {
           { src: '/pwa-192x192.png', sizes: '192x192', type: 'image/png' },
           { src: '/pwa-512x512.png', sizes: '512x512', type: 'image/png' },
         ];
-
     navigator.mediaSession.metadata = new MediaMetadata({
       title,
       artist: resolvedArtist,
@@ -245,7 +192,6 @@ export async function syncAndroidMediaNotification(params: {
       artwork: artworkList,
     });
     navigator.mediaSession.playbackState = isPlaying ? 'playing' : 'paused';
-
     if (
       typeof navigator.mediaSession.setPositionState === 'function' &&
       Number.isFinite(durationSec) &&
@@ -258,7 +204,7 @@ export async function syncAndroidMediaNotification(params: {
           position: Math.max(0, Math.min(durationSec, Number.isFinite(positionSec) ? positionSec : 0)),
         });
       } catch {
-        // ignore invalid position edge cases
+        // Ignore invalid position state
       }
     }
   }
@@ -272,28 +218,35 @@ export async function syncAndroidMediaNotification(params: {
         album: album || 'Symphony No. 9',
         isPlaying,
         isFavorite,
-        durationMs: Math.max(0, Math.round((Number.isFinite(durationSec) ? durationSec : 0) * 1000)),
-        positionMs: Math.max(0, Math.round((Number.isFinite(positionSec) ? positionSec : 0) * 1000)),
+        durationMs: Math.max(0, Math.round((Number.isFinite(durationSec) ? durationSec : 0) * 1e3)),
+        positionMs: Math.max(0, Math.round((Number.isFinite(positionSec) ? positionSec : 0) * 1e3)),
         playbackRate: playbackRate > 0 ? playbackRate : 1,
         artworkBase64: artworkDataUrl || undefined,
         preferHardwareDecoder: true,
         isVideo: false,
       });
     } catch {
-      // ignore if native service isn't ready
+      // Ignore native notification bridge error
     }
   }
 }
 
 export async function configureNativeMediaController(options: {
   preferHardwareDecoder: boolean;
-  decoderMode: 'HW' | 'HW+' | 'SW';
+  decoderMode: string;
   isVideo?: boolean;
   is4k?: boolean;
   videoWidth?: number;
   videoHeight?: number;
   title?: string;
-}): Promise<NativeMediaControllerStatus> {
+}): Promise<{
+  controllerConfigured: boolean;
+  preferHardwareDecoder: boolean;
+  decoderMode: string;
+  supports4kHardwareDecoding: boolean;
+  preferred4kDecoder: string;
+  decoders4K: string[];
+}> {
   const nativePlugin = getNativeMediaPlugin();
   if (!nativePlugin?.configureMediaController) {
     return {
@@ -321,7 +274,7 @@ export async function configureNativeMediaController(options: {
     return {
       controllerConfigured: Boolean(res?.controllerConfigured ?? true),
       preferHardwareDecoder: Boolean(res?.preferHardwareDecoder ?? options.preferHardwareDecoder),
-      decoderMode: (res?.decoderMode as 'HW' | 'HW+' | 'SW') || options.decoderMode,
+      decoderMode: res?.decoderMode || options.decoderMode,
       supports4kHardwareDecoding: Boolean(res?.supports4kHardwareDecoding),
       preferred4kDecoder:
         typeof res?.preferred4kDecoder === 'string' ? res.preferred4kDecoder : decoders4K[0] || '',
@@ -344,7 +297,7 @@ export function updateAndroidMediaPosition(
   positionSec: number,
   isPlaying: boolean,
   playbackRate = 1
-) {
+): void {
   const safeDur = Number.isFinite(durationSec) && durationSec > 0 ? durationSec : 0;
   const safePos =
     safeDur > 0
@@ -360,37 +313,35 @@ export function updateAndroidMediaPosition(
           position: safePos,
         });
       } catch {
-        // ignore
+        // Ignore position update error
       }
     }
   }
 
   const nativePlugin = getNativeMediaPlugin();
   if (nativePlugin?.updatePosition) {
-    void nativePlugin
+    nativePlugin
       .updatePosition({
         isPlaying,
-        durationMs: Math.round(safeDur * 1000),
-        positionMs: Math.round(safePos * 1000),
+        durationMs: Math.round(safeDur * 1e3),
+        positionMs: Math.round(safePos * 1e3),
         playbackRate: playbackRate > 0 ? playbackRate : 1,
       })
-      .catch(() => {
-        // ignore
-      });
+      .catch(() => {});
   }
 }
 
-export async function setNativeFloatingOverlay(enabled: boolean) {
+export async function setNativeFloatingOverlay(enabled: boolean): Promise<void> {
   const nativePlugin = getNativeMediaPlugin();
   if (!nativePlugin?.setFloatingOverlay) return;
   try {
     await nativePlugin.setFloatingOverlay({ enabled });
   } catch {
-    // ignore
+    // Ignore overlay toggle failure
   }
 }
 
-export async function clearAndroidMediaNotification() {
+export async function clearAndroidMediaNotification(): Promise<void> {
   if ('mediaSession' in navigator) {
     navigator.mediaSession.metadata = null;
     navigator.mediaSession.playbackState = 'none';
@@ -400,18 +351,21 @@ export async function clearAndroidMediaNotification() {
     try {
       await nativePlugin.clearMedia();
     } catch {
-      // ignore
+      // Ignore clear error
     }
   }
 }
 
-export async function setNativeAudioFocusConfig(level: number, isPlaying: boolean) {
+export async function setNativeAudioFocusConfig(
+  level: 1 | 2 | 3 | 4,
+  isPlaying: boolean
+): Promise<void> {
   const nativePlugin = getNativeMediaPlugin();
   if (!nativePlugin?.setAudioFocusConfig) return;
   try {
     await nativePlugin.setAudioFocusConfig({ level, isPlaying });
   } catch {
-    // ignore
+    // Ignore
   }
 }
 
@@ -421,9 +375,7 @@ export async function getNativeSystemVolume(): Promise<{
   ratio: number;
 }> {
   const nativePlugin = getNativeMediaPlugin();
-  if (!nativePlugin?.getSystemVolume) {
-    return { available: false, isMuted: false, ratio: 1 };
-  }
+  if (!nativePlugin?.getSystemVolume) return { available: false, isMuted: false, ratio: 1 };
   try {
     const res = await nativePlugin.getSystemVolume();
     return {
@@ -448,13 +400,12 @@ export async function openNativeSystemEqualizer(): Promise<boolean> {
 }
 
 export function subscribeNativeSystemVolume(
-  onVolumeChange: (info: { isMuted: boolean; ratio: number }) => void
+  onVolumeChange: (status: { isMuted: boolean; ratio: number }) => void
 ): () => void {
   const nativePlugin = getNativeMediaPlugin();
   if (!nativePlugin?.addListener) return () => {};
-  let handle: { remove?: () => Promise<void> | void } | null = null;
+  let handle: { remove: () => void } | null = null;
   let active = true;
-
   try {
     const maybePromise = nativePlugin.addListener('systemVolume', (evt) => {
       if (!active) return;
@@ -463,25 +414,21 @@ export function subscribeNativeSystemVolume(
         ratio: typeof evt.ratio === 'number' ? evt.ratio : 1,
       });
     });
-    void Promise.resolve(maybePromise)
+    Promise.resolve(maybePromise)
       .then((h) => {
-        if (!active) {
-          void h?.remove?.();
-        } else {
-          handle = h || null;
-        }
+        if (!active) h?.remove?.();
+        else handle = h || null;
       })
       .catch(() => {});
   } catch {
-    // ignore
+    // Ignore
   }
-
   return () => {
     active = false;
     try {
-      void handle?.remove?.();
+      handle?.remove?.();
     } catch {
-      // ignore
+      // Ignore
     }
   };
 }
@@ -492,18 +439,16 @@ export function subscribeNativeMediaActions(handlers: {
   onPrev: () => void;
   onNext: () => void;
   onFavorite?: () => void;
-  onSeekTo: (positionSec: number) => void;
+  onSeekTo: (sec: number) => void;
   onStop: () => void;
   onFocusPause?: () => void;
   onFocusRegain?: () => void;
-  onFocusDuck?: (ducked: boolean) => void;
+  onFocusDuck?: (ducking: boolean) => void;
 }): () => void {
   const nativePlugin = getNativeMediaPlugin();
   if (!nativePlugin?.addListener) return () => {};
-
-  let handle: { remove?: () => Promise<void> | void } | null = null;
+  let handle: { remove: () => void } | null = null;
   let active = true;
-
   try {
     const maybePromise = nativePlugin.addListener('mediaAction', (evt) => {
       if (!active) return;
@@ -524,9 +469,7 @@ export function subscribeNativeMediaActions(handlers: {
           handlers.onFavorite?.();
           break;
         case 'seekto':
-          if (typeof evt.positionMs === 'number') {
-            handlers.onSeekTo(evt.positionMs / 1000);
-          }
+          if (typeof evt.positionMs === 'number') handlers.onSeekTo(evt.positionMs / 1000);
           break;
         case 'stop':
           handlers.onStop();
@@ -545,28 +488,21 @@ export function subscribeNativeMediaActions(handlers: {
           break;
       }
     });
-
-    void Promise.resolve(maybePromise)
+    Promise.resolve(maybePromise)
       .then((h) => {
-        if (!active) {
-          void h?.remove?.();
-        } else {
-          handle = h || null;
-        }
+        if (!active) h?.remove?.();
+        else handle = h || null;
       })
-      .catch(() => {
-        // ignore unsupported listener registration
-      });
+      .catch(() => {});
   } catch {
-    // ignore if native listener bridge isn't ready
+    // Ignore
   }
-
   return () => {
     active = false;
     try {
-      void handle?.remove?.();
+      handle?.remove?.();
     } catch {
-      // ignore cleanup error
+      // Ignore
     }
   };
 }

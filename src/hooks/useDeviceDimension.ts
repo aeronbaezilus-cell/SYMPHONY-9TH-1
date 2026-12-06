@@ -1,19 +1,12 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { Capacitor } from '@capacitor/core';
+import { Capacitor } from '../lib/pwaNoop';
 
 export type DeviceLayoutMode = 'auto' | 'pc' | 'android';
-export type ResolvedDeviceDimension = 'pc' | 'android';
+export type DeviceDimension = 'pc' | 'android';
 
 const STORAGE_KEY = 'symphony_device_layout_mode_v1';
 
-export interface PlatformDetectionInfo {
-  isNativeAndroid: boolean;
-  isAndroidBrowser: boolean;
-  isElectronPc: boolean;
-  isMobileBrowser: boolean;
-}
-
-export function detectPlatformInfo(): PlatformDetectionInfo {
+function detectPlatformInfo() {
   if (typeof window === 'undefined' || typeof navigator === 'undefined') {
     return {
       isNativeAndroid: false,
@@ -22,21 +15,17 @@ export function detectPlatformInfo(): PlatformDetectionInfo {
       isMobileBrowser: false,
     };
   }
-
   let isNativeAndroid = false;
   try {
-    isNativeAndroid =
-      Capacitor.isNativePlatform() && Capacitor.getPlatform() === 'android';
+    isNativeAndroid = Capacitor.isNativePlatform() && Capacitor.getPlatform() === 'android';
   } catch {
     isNativeAndroid = false;
   }
-
   const ua = navigator.userAgent || '';
   const isAndroidBrowser = /Android/i.test(ua);
   const isElectronPc = /Electron/i.test(ua);
   const isMobileBrowser =
-    isAndroidBrowser ||
-    /iPhone|iPad|iPod|Mobile|BlackBerry|IEMobile|Opera Mini/i.test(ua);
+    isAndroidBrowser || /iPhone|iPad|iPod|Mobile|BlackBerry|IEMobile|Opera Mini/i.test(ua);
 
   return {
     isNativeAndroid,
@@ -46,43 +35,25 @@ export function detectPlatformInfo(): PlatformDetectionInfo {
   };
 }
 
-export function resolveDeviceDimension(
+function resolveDeviceDimension(
   mode: DeviceLayoutMode,
   viewportWidth: number,
-  platform: PlatformDetectionInfo
-): ResolvedDeviceDimension {
-  if (mode === 'android') {
-    return 'android';
-  }
-
-  if (mode === 'pc') {
-    return viewportWidth >= 680 ? 'pc' : 'android';
-  }
-
-  // Auto mode: prioritize real device platform first, then desktop viewport width
-  if (platform.isNativeAndroid || platform.isAndroidBrowser) {
-    return 'android';
-  }
-
-  if (platform.isElectronPc) {
-    return viewportWidth >= 760 ? 'pc' : 'android';
-  }
-
-  if (platform.isMobileBrowser && viewportWidth < 1024) {
-    return 'android';
-  }
-
+  platform: ReturnType<typeof detectPlatformInfo>
+): DeviceDimension {
+  if (mode === 'android') return 'android';
+  if (mode === 'pc') return viewportWidth >= 680 ? 'pc' : 'android';
+  if (platform.isNativeAndroid || platform.isAndroidBrowser) return 'android';
+  if (platform.isElectronPc) return viewportWidth >= 760 ? 'pc' : 'android';
+  if (platform.isMobileBrowser && viewportWidth < 1024) return 'android';
   return viewportWidth >= 900 ? 'pc' : 'android';
 }
 
-export function loadSavedDeviceLayoutMode(): DeviceLayoutMode {
+function loadSavedDeviceLayoutMode(): DeviceLayoutMode {
   try {
     const raw = localStorage.getItem(STORAGE_KEY);
-    if (raw === 'pc' || raw === 'android' || raw === 'auto') {
-      return raw;
-    }
+    if (raw === 'pc' || raw === 'android' || raw === 'auto') return raw;
   } catch {
-    // ignore storage errors
+    // Ignore storage error
   }
   return 'auto';
 }
@@ -94,7 +65,6 @@ export function useDeviceDimension() {
   const [viewportWidth, setViewportWidth] = useState<number>(() =>
     typeof window !== 'undefined' ? window.innerWidth || 1280 : 1280
   );
-
   const platform = useMemo(() => detectPlatformInfo(), []);
 
   useEffect(() => {
@@ -116,7 +86,7 @@ export function useDeviceDimension() {
     try {
       localStorage.setItem(STORAGE_KEY, next);
     } catch {
-      // ignore storage errors
+      // Ignore quota error
     }
   }, []);
 

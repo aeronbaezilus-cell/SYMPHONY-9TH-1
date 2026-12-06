@@ -1,21 +1,7 @@
-import { Capacitor } from '@capacitor/core';
-import { DeviceFileEntry } from '../types';
+import type { FileEntry } from '../types';
 import { categorizeFile, getExtension } from './fileSystem';
+import { Capacitor } from './pwaNoop';
 import { compareFolderPaths, compareNatural } from './sorting';
-
-export interface NativeScannedFile {
-  name: string;
-  relativePath: string;
-  folderPath: string;
-  absolutePath: string;
-  size: number;
-  lastModified: number;
-  mimeType: string;
-  videoWidth?: number;
-  videoHeight?: number;
-  durationSec?: number;
-  is4k?: boolean;
-}
 
 export interface NativePermissionStatus {
   granted: boolean;
@@ -23,27 +9,7 @@ export interface NativePermissionStatus {
   overlayGranted: boolean;
 }
 
-export interface NativeAudioMetadata {
-  title?: string;
-  artist?: string;
-  album?: string;
-  genre?: string;
-  year?: number;
-  durationSec?: number;
-  artworkDataUrl?: string;
-}
-
-export interface NativeVideoMetadata {
-  durationSec?: number;
-  videoWidth?: number;
-  videoHeight?: number;
-  mimeType?: string;
-  bitrateBps?: number;
-  is4k?: boolean;
-  artworkDataUrl?: string;
-}
-
-export interface HardwareAccelerationStatus {
+export interface NativeHardwareAccelerationStatus {
   requested: boolean;
   hardwareAccelerated: boolean;
   windowHardwareAccelerated: boolean;
@@ -56,63 +22,91 @@ export interface HardwareAccelerationStatus {
   webMediaCapabilities4k: boolean;
 }
 
-interface InternalStoragePluginInterface {
-  checkPermissions: () => Promise<NativePermissionStatus>;
-  requestAllStoragePermissions: (options?: {
-    openAllFilesSettings?: boolean;
-  }) => Promise<NativePermissionStatus>;
-  requestOverlayPermission: () => Promise<{ overlayGranted: boolean }>;
-  scanInternalStorage: (options?: { includeVideos?: boolean }) => Promise<{
-    files: NativeScannedFile[];
-    folders: string[];
-    rootName: string;
-  }>;
-  requestHardwareAcceleration?: (options?: {
-    keepScreenOn?: boolean;
-    preferHighRes?: boolean;
-  }) => Promise<Partial<HardwareAccelerationStatus>>;
-  getAudioMetadata?: (options: { absolutePath: string }) => Promise<NativeAudioMetadata>;
-  getVideoMetadata?: (options: {
-    absolutePath: string;
-    skipThumbnail?: boolean;
-  }) => Promise<NativeVideoMetadata>;
-  deleteFileAtPath: (options: { absolutePath: string }) => Promise<{ deleted: boolean }>;
-  renameFileAtPath: (options: {
-    absolutePath: string;
-    newName: string;
-  }) => Promise<{ renamed: boolean; newPath?: string }>;
-  createFolderAtPath: (options: {
-    parentRelativePath: string;
-    folderName: string;
-  }) => Promise<{ created: boolean }>;
-  saveTextFileToDownloads?: (options: {
-    fileName: string;
-    content: string;
-    mimeType?: string;
-  }) => Promise<{ saved: boolean; location?: string }>;
-  openVideoExternal?: (options: { absolutePath: string }) => Promise<{ opened: boolean }>;
-  beginNativeFileWrite?: () => Promise<{ sessionId?: string; error?: string }>;
-  appendNativeFileChunk?: (options: {
-    sessionId: string;
-    base64Chunk: string;
-  }) => Promise<{ ok: boolean }>;
-  commitNativeFileWritePreservingDate?: (options: {
-    sessionId: string;
-    absolutePath: string;
-    preserveLastModifiedMs?: number;
-  }) => Promise<{ written: boolean; size?: number; lastModified?: number }>;
-  cancelNativeFileWrite?: (options: { sessionId: string }) => Promise<void>;
+export interface NativeAudioMetadataResult {
+  title?: string;
+  artist?: string;
+  album?: string;
+  genre?: string;
+  year?: number;
+  duration?: number;
+  lyrics?: string;
+  artworkDataUrl?: string;
 }
 
-function getNativeStoragePlugin(): InternalStoragePluginInterface | null {
+export interface NativeVideoMetadataResult {
+  duration?: number;
+  videoWidth?: number;
+  videoHeight?: number;
+  thumbnailDataUrl?: string;
+}
+
+interface NativeScannedFile {
+  name: string;
+  relativePath: string;
+  folderPath: string;
+  size: number;
+  lastModified: number;
+  mimeType?: string;
+  absolutePath: string;
+  videoWidth?: number;
+  videoHeight?: number;
+  durationSec?: number;
+  is4k?: boolean;
+}
+
+interface InternalStoragePlugin {
+  checkPermissions: () => Promise<Partial<NativePermissionStatus>>;
+  requestAllStoragePermissions: (opts: {
+    openAllFilesSettings: boolean;
+  }) => Promise<Partial<NativePermissionStatus>>;
+  requestOverlayPermission?: () => Promise<{ overlayGranted?: boolean }>;
+  requestHardwareAcceleration?: (opts: {
+    keepScreenOn: boolean;
+    preferHighRes: boolean;
+  }) => Promise<Partial<NativeHardwareAccelerationStatus>>;
+  getAudioMetadata?: (opts: { absolutePath: string }) => Promise<NativeAudioMetadataResult | null>;
+  getVideoMetadata?: (opts: {
+    absolutePath: string;
+    skipThumbnail: boolean;
+  }) => Promise<NativeVideoMetadataResult | null>;
+  scanInternalStorage: (opts: { includeVideos: boolean }) => Promise<{
+    files: NativeScannedFile[];
+    folders?: string[];
+    rootName?: string;
+  }>;
+  deleteFileAtPath: (opts: { absolutePath: string }) => Promise<{ deleted?: boolean }>;
+  renameFileAtPath: (opts: {
+    absolutePath: string;
+    newName: string;
+  }) => Promise<{ renamed?: boolean }>;
+  createFolderAtPath: (opts: {
+    parentRelativePath: string;
+    folderName: string;
+  }) => Promise<{ created?: boolean }>;
+  saveTextFileToDownloads?: (opts: {
+    fileName: string;
+    content: string;
+    mimeType: string;
+  }) => Promise<{ saved?: boolean; location?: string }>;
+  openVideoExternal?: (opts: { absolutePath: string }) => Promise<{ opened?: boolean }>;
+  beginNativeFileWrite?: () => Promise<{ sessionId?: string }>;
+  appendNativeFileChunk?: (opts: {
+    sessionId: string;
+    base64Chunk: string;
+  }) => Promise<{ ok?: boolean }>;
+  commitNativeFileWritePreservingDate?: (opts: {
+    sessionId: string;
+    absolutePath: string;
+    preserveLastModifiedMs: number;
+  }) => Promise<{ written?: boolean; size?: number; lastModified?: number }>;
+  cancelNativeFileWrite?: (opts: { sessionId: string }) => Promise<void>;
+}
+
+function getNativeStoragePlugin(): InternalStoragePlugin | null {
   if (typeof window === 'undefined') return null;
   if (!Capacitor.isNativePlatform()) return null;
-  const cap = (
-    window as unknown as {
-      Capacitor?: { Plugins?: { InternalStorage?: InternalStoragePluginInterface } };
-    }
-  ).Capacitor;
-  return cap?.Plugins?.InternalStorage || null;
+  const plugins = Capacitor.getPlugins();
+  return (plugins.InternalStorage as unknown as InternalStoragePlugin) || null;
 }
 
 export function isNativeAndroidStorageAvailable(): boolean {
@@ -179,14 +173,13 @@ async function probeWeb4kCapabilities(): Promise<{
 
   let webMediaCapabilities4k = false;
   if (typeof navigator !== 'undefined' && navigator.mediaCapabilities?.decodingInfo) {
-    const probes = [
+    for (const contentType of [
       'video/mp4; codecs="hvc1.1.6.L153.B0"',
       'video/mp4; codecs="avc1.640033"',
       'video/webm; codecs="vp09.00.51.08"',
       'video/mp4; codecs="av01.0.12M.08"',
       'video/webm; codecs="vp8"',
-    ];
-    for (const contentType of probes) {
+    ]) {
       try {
         const info = await navigator.mediaCapabilities.decodingInfo({
           type: 'file',
@@ -194,7 +187,7 @@ async function probeWeb4kCapabilities(): Promise<{
             contentType,
             width: 3840,
             height: 2160,
-            bitrate: 25_000_000,
+            bitrate: 25e6,
             framerate: 60,
           },
         });
@@ -211,19 +204,13 @@ async function probeWeb4kCapabilities(): Promise<{
   return { webMediaCapabilities4k, gpuCompositing };
 }
 
-/**
- * Checks and requests hardware acceleration for video surfaces on both native Android
- * (Window FLAG_HARDWARE_ACCELERATED + WebView LAYER_TYPE_HARDWARE + MediaCodecList 4K check)
- * and Web/PWA runtimes (WebGL GPU compositing + MediaCapabilities 4K probe).
- */
 export async function requestVideoHardwareAcceleration(options?: {
   keepScreenOn?: boolean;
   preferHighRes?: boolean;
-}): Promise<HardwareAccelerationStatus> {
+}): Promise<NativeHardwareAccelerationStatus> {
   const keepScreenOn = Boolean(options?.keepScreenOn);
   const preferHighRes = options?.preferHighRes ?? true;
   const plugin = getNativeStoragePlugin();
-
   const webProbe = await probeWeb4kCapabilities();
 
   if (plugin?.requestHardwareAcceleration) {
@@ -250,11 +237,13 @@ export async function requestVideoHardwareAcceleration(options?: {
           Boolean(nativeRes?.supports4kHardwareDecoding) || webProbe.webMediaCapabilities4k,
         decoders4K,
         preferredDecoder:
-          typeof nativeRes?.preferredDecoder === 'string' ? nativeRes.preferredDecoder : decoders4K[0] || '',
+          typeof nativeRes?.preferredDecoder === 'string'
+            ? nativeRes.preferredDecoder
+            : decoders4K[0] || '',
         webMediaCapabilities4k: webProbe.webMediaCapabilities4k,
       };
     } catch {
-      // Fall through to web check
+      // Fall back to web capability report
     }
   }
 
@@ -274,7 +263,7 @@ export async function requestVideoHardwareAcceleration(options?: {
 
 export async function getNativeAudioMetadata(
   absolutePath: string
-): Promise<NativeAudioMetadata | null> {
+): Promise<NativeAudioMetadataResult | null> {
   const plugin = getNativeStoragePlugin();
   if (!plugin?.getAudioMetadata || !absolutePath) return null;
   try {
@@ -287,7 +276,7 @@ export async function getNativeAudioMetadata(
 export async function getNativeVideoMetadata(
   absolutePath: string,
   options?: { skipThumbnail?: boolean }
-): Promise<NativeVideoMetadata | null> {
+): Promise<NativeVideoMetadataResult | null> {
   const plugin = getNativeStoragePlugin();
   if (!plugin?.getVideoMetadata || !absolutePath) return null;
   try {
@@ -311,9 +300,7 @@ export async function dataUrlToBlob(dataUrl: string): Promise<Blob | undefined> 
         if (header.includes(';base64')) {
           const bin = atob(body);
           const bytes = new Uint8Array(bin.length);
-          for (let i = 0; i < bin.length; i++) {
-            bytes[i] = bin.charCodeAt(i);
-          }
+          for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
           return new Blob([bytes], { type: mime });
         }
       }
@@ -328,44 +315,41 @@ export async function dataUrlToBlob(dataUrl: string): Promise<Blob | undefined> 
 
 export async function scanNativeInternalStorage(options?: {
   includeVideos?: boolean;
-}): Promise<{
-  entries: DeviceFileEntry[];
-  folders: string[];
-  rootName: string;
-} | null> {
+}): Promise<{ entries: FileEntry[]; folders: string[]; rootName: string } | null> {
   const plugin = getNativeStoragePlugin();
   if (!plugin) return null;
   const includeVideos = Boolean(options?.includeVideos);
   try {
     const res = await plugin.scanInternalStorage({ includeVideos });
-    const entries: DeviceFileEntry[] = res.files
-      .map((f) => ({
-        id: `native:${f.relativePath}`,
-        name: f.name,
-        relativePath: f.relativePath,
-        folderPath: f.folderPath,
-        size: f.size,
-        lastModified: f.lastModified,
-        mimeType: f.mimeType || '',
-        category: categorizeFile(f.name, f.mimeType || ''),
-        extension: getExtension(f.name),
-        nativePath: f.absolutePath,
-        nativeUrl: Capacitor.convertFileSrc(f.absolutePath),
-        videoWidth: typeof f.videoWidth === 'number' && f.videoWidth > 0 ? f.videoWidth : undefined,
-        videoHeight: typeof f.videoHeight === 'number' && f.videoHeight > 0 ? f.videoHeight : undefined,
-        durationSec: typeof f.durationSec === 'number' && f.durationSec > 0 ? f.durationSec : undefined,
-        is4k: typeof f.is4k === 'boolean' ? f.is4k : undefined,
-      }))
-      .filter((e) => includeVideos || e.category !== 'video')
-      .sort((a, b) => {
-        const fCmp = compareFolderPaths(a.folderPath, b.folderPath);
-        if (fCmp !== 0) return fCmp;
-        return compareNatural(a.name, b.name);
-      });
-    const folders = Array.from(new Set(res.folders || [])).sort(compareFolderPaths);
     return {
-      entries,
-      folders,
+      entries: res.files
+        .map((f): FileEntry => ({
+          id: `native:${f.relativePath}`,
+          name: f.name,
+          relativePath: f.relativePath,
+          folderPath: f.folderPath,
+          size: f.size,
+          lastModified: f.lastModified,
+          mimeType: f.mimeType || '',
+          category: categorizeFile(f.name, f.mimeType || ''),
+          extension: getExtension(f.name),
+          nativePath: f.absolutePath,
+          nativeUrl: Capacitor.convertFileSrc(f.absolutePath),
+          videoWidth:
+            typeof f.videoWidth === 'number' && f.videoWidth > 0 ? f.videoWidth : undefined,
+          videoHeight:
+            typeof f.videoHeight === 'number' && f.videoHeight > 0 ? f.videoHeight : undefined,
+          durationSec:
+            typeof f.durationSec === 'number' && f.durationSec > 0 ? f.durationSec : undefined,
+          is4k: typeof f.is4k === 'boolean' ? f.is4k : undefined,
+        }))
+        .filter((e) => includeVideos || e.category !== 'video')
+        .sort((a, b) => {
+          const fCmp = compareFolderPaths(a.folderPath, b.folderPath);
+          if (fCmp !== 0) return fCmp;
+          return compareNatural(a.name, b.name);
+        }),
+      folders: Array.from(new Set(res.folders || [])).sort(compareFolderPaths),
       rootName: res.rootName || 'Internal Storage',
     };
   } catch {
@@ -418,10 +402,7 @@ export async function saveNativeDownloadFile(
   if (!plugin?.saveTextFileToDownloads) return { saved: false };
   try {
     const res = await plugin.saveTextFileToDownloads({ fileName, content, mimeType });
-    return {
-      saved: Boolean(res?.saved),
-      location: res?.location,
-    };
+    return { saved: Boolean(res?.saved), location: res?.location };
   } catch {
     return { saved: false };
   }
@@ -439,7 +420,7 @@ export async function openNativeVideoExternal(absolutePath: string): Promise<boo
 }
 
 function uint8ToBase64(bytes: Uint8Array): string {
-  const CHUNK = 0x8000;
+  const CHUNK = 32768;
   let binary = '';
   for (let i = 0; i < bytes.length; i += CHUNK) {
     const sub = bytes.subarray(i, Math.min(i + CHUNK, bytes.length));
@@ -448,10 +429,6 @@ function uint8ToBase64(bytes: Uint8Array): string {
   return btoa(binary);
 }
 
-/**
- * Writes updated audio bytes directly to Android internal storage while preserving
- * the song file's exact original lastModified timestamp.
- */
 export async function writeNativeAudioFilePreservingDate(
   absolutePath: string,
   bytes: Uint8Array,
@@ -474,7 +451,6 @@ export async function writeNativeAudioFilePreservingDate(
     if (!start?.sessionId) return { written: false };
     sessionId = start.sessionId;
 
-    // 1.5 MB binary chunks (multiple of 3 bytes for clean base64 encoding)
     const CHUNK_BYTES = 1572864;
     for (let offset = 0; offset < bytes.byteLength; offset += CHUNK_BYTES) {
       const slice = bytes.subarray(offset, Math.min(offset + CHUNK_BYTES, bytes.byteLength));
@@ -507,4 +483,3 @@ export async function writeNativeAudioFilePreservingDate(
     return { written: false };
   }
 }
-

@@ -1,10 +1,10 @@
 import type { PDFDocumentProxy } from 'pdfjs-dist';
 import pdfWorkerUrl from 'pdfjs-dist/legacy/build/pdf.worker.min.mjs?url';
-import { PdfThemeId, UniverseAmbientKind } from '../types';
+import type { PdfThemeId, PdfThemePreset } from '../types';
 
 let pdfjsPromise: Promise<typeof import('pdfjs-dist/legacy/build/pdf.mjs')> | null = null;
 
-async function getPdfJs() {
+export async function getPdfJs() {
   if (!pdfjsPromise) {
     pdfjsPromise = import('pdfjs-dist/legacy/build/pdf.mjs').then((lib) => {
       lib.GlobalWorkerOptions.workerSrc = pdfWorkerUrl;
@@ -15,26 +15,6 @@ async function getPdfJs() {
 }
 
 export const DEFAULT_PDF_THEME: PdfThemeId = 'vinland-saga';
-
-export interface PdfThemePreset {
-  id: PdfThemeId;
-  label: string;
-  emblem: string;
-  subtitle: string;
-  bgClass: string;
-  surfaceClass: string;
-  borderClass: string;
-  accentColor: string;
-  glowColor: string;
-  textColor: string;
-  canvasFilter: string;
-  pageBorder: string;
-  headerBadge: string;
-  ambientKind: UniverseAmbientKind;
-  isHologramStyle?: boolean;
-  isParchmentStyle?: boolean;
-  aiPrompt: string;
-}
 
 export const PDF_THEME_PRESETS: Record<PdfThemeId, PdfThemePreset> = {
   'vinland-saga': {
@@ -317,7 +297,7 @@ export const PDF_THEME_PRESETS: Record<PdfThemeId, PdfThemePreset> = {
     ambientKind: 'cyber-matrix',
     isHologramStyle: true,
     aiPrompt:
-      'Atmospheric 1995 anime cyberpunk metropolis canal in fog and rain, glowing teal and phosphor green holographic data streams reflecting over dark water, moody architectural silhouettes, no text.',
+      'Moody cyberpunk rainy metropolis skyline seen through green-teal optical cybernetic HUD grid haze, luminous data rain and misty harbor towers at midnight, classic 1995 anime sci-fi atmosphere, no text.',
   },
   'neo-evangelion': {
     id: 'neo-evangelion',
@@ -595,28 +575,28 @@ export const UNIVERSE_THEME_ORDER: PdfThemeId[] = [
 ];
 
 export function normalizePdfThemeId(raw?: string | null): PdfThemeId {
-  if (raw && raw in PDF_THEME_PRESETS) {
-    return raw as PdfThemeId;
-  }
+  if (raw && raw in PDF_THEME_PRESETS) return raw as PdfThemeId;
   return DEFAULT_PDF_THEME;
 }
 
-export async function closePdfDocument(pdf: PDFDocumentProxy | null): Promise<void> {
+export async function closePdfDocument(pdf?: PDFDocumentProxy | null): Promise<void> {
   if (!pdf) return;
-  const p = pdf as unknown as { destroy?: () => Promise<void>; cleanup?: () => Promise<void> };
+  const p = pdf as unknown as {
+    destroy?: () => Promise<void>;
+    cleanup?: () => Promise<void>;
+  };
   if (typeof p.destroy === 'function') await p.destroy();
   else if (typeof p.cleanup === 'function') await p.cleanup();
 }
 
-export async function generatePdfThumbnail(file: File): Promise<{
+export async function generatePdfThumbnail(file: File | Blob): Promise<{
   thumbnailUrl?: string;
   totalPages: number;
 }> {
   try {
     const pdfjsLib = await getPdfJs();
     const data = await file.arrayBuffer();
-    const loadingTask = pdfjsLib.getDocument({ data: new Uint8Array(data) });
-    const pdf = (await loadingTask.promise) as unknown as PDFDocumentProxy;
+    const pdf = await pdfjsLib.getDocument({ data: new Uint8Array(data) }).promise;
     const totalPages = pdf.numPages;
     const page = await pdf.getPage(1);
     const viewport = page.getViewport({ scale: 0.35 });
@@ -637,9 +617,8 @@ export async function generatePdfThumbnail(file: File): Promise<{
   }
 }
 
-export async function openPdfDocument(file: File): Promise<PDFDocumentProxy> {
+export async function openPdfDocument(file: File | Blob): Promise<PDFDocumentProxy> {
   const pdfjsLib = await getPdfJs();
   const data = await file.arrayBuffer();
-  const loadingTask = pdfjsLib.getDocument({ data: new Uint8Array(data) });
-  return (await loadingTask.promise) as unknown as PDFDocumentProxy;
+  return await pdfjsLib.getDocument({ data: new Uint8Array(data) }).promise;
 }

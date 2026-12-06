@@ -1,61 +1,44 @@
 import './lib/polyfills';
-import React from 'react';
-import {createRoot} from 'react-dom/client';
-import {Capacitor} from '@capacitor/core';
-import {registerSW} from 'virtual:pwa-register';
-import App from './App.tsx';
+import { Component, type ErrorInfo, type ReactNode } from 'react';
+import { createRoot } from 'react-dom/client';
+import App from './App';
 import './index.css';
-
-declare global {
-  interface Window {
-    __SYMPHONY_MOUNTED__?: boolean;
-    symphonyDesktop?: {
-      isDesktop?: boolean;
-      platform?: string;
-    };
-  }
-}
+import { Capacitor } from './lib/pwaNoop';
 
 function isNativeOrEmbeddedRuntime(): boolean {
   try {
     if (Capacitor.isNativePlatform()) return true;
   } catch {
-    // ignore
+    // Ignore
   }
   if (typeof window === 'undefined') return true;
   if (window.symphonyDesktop?.isDesktop) return true;
-  if (typeof navigator !== 'undefined' && /Electron/i.test(navigator.userAgent || '')) {
-    return true;
-  }
+  if (typeof navigator !== 'undefined' && /Electron/i.test(navigator.userAgent || '')) return true;
   const proto = window.location.protocol;
   return proto === 'file:' || proto === 'capacitor:' || proto === 'content:';
 }
 
 if (typeof window !== 'undefined' && 'serviceWorker' in navigator) {
   if (isNativeOrEmbeddedRuntime()) {
-    // Never run PWA Service Worker inside Capacitor Android WebView;
-    // unregister any stale SW registrations so asset loads never stall.
     navigator.serviceWorker
       .getRegistrations()
       .then((regs) => Promise.all(regs.map((r) => r.unregister())))
       .catch(() => {});
-  } else {
-    registerSW({immediate: true});
   }
 }
 
-interface ErrorBoundaryState {
-  error: Error | null;
-}
-
-class AppErrorBoundary extends React.Component<
-  {children: React.ReactNode},
-  ErrorBoundaryState
+class AppErrorBoundary extends Component<
+  { children: ReactNode },
+  { error: Error | null }
 > {
-  state: ErrorBoundaryState = {error: null};
+  state: { error: Error | null } = { error: null };
 
-  static getDerivedStateFromError(error: Error): ErrorBoundaryState {
-    return {error};
+  static getDerivedStateFromError(error: Error) {
+    return { error };
+  }
+
+  componentDidCatch(_error: Error, _info: ErrorInfo) {
+    // Captured by error boundary UI
   }
 
   render() {
@@ -74,10 +57,17 @@ class AppErrorBoundary extends React.Component<
             gap: '12px',
           }}
         >
-          <h1 style={{fontSize: '18px', fontWeight: 700, margin: 0}}>
+          <h1 style={{ fontSize: '18px', fontWeight: 700, margin: 0 }}>
             Symphony No. 9 failed to render
           </h1>
-          <p style={{fontSize: '13px', color: '#a1a1aa', margin: 0, wordBreak: 'break-word'}}>
+          <p
+            style={{
+              fontSize: '13px',
+              color: '#a1a1aa',
+              margin: 0,
+              wordBreak: 'break-word',
+            }}
+          >
             {this.state.error.message || 'Unknown startup error'}
           </p>
           <button
@@ -105,7 +95,6 @@ class AppErrorBoundary extends React.Component<
 }
 
 window.__SYMPHONY_MOUNTED__ = true;
-
 createRoot(document.getElementById('root')!).render(
   <AppErrorBoundary>
     <App />

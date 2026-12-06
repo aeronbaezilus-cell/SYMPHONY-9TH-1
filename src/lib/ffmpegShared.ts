@@ -23,7 +23,7 @@ export function terminateSharedFFmpegWorker(): void {
     try {
       ffmpegInstance.terminate();
     } catch {
-      // ignore
+      // Ignore worker termination error
     }
     ffmpegInstance = null;
   }
@@ -36,17 +36,12 @@ export function abortSharedFFmpegJob(): void {
 }
 
 export async function getSharedLoadedFFmpeg(): Promise<FFmpeg> {
-  if (ffmpegInstance && ffmpegInstance.loaded) {
-    return ffmpegInstance;
-  }
-  if (ffmpegLoadPromise) {
-    return ffmpegLoadPromise;
-  }
+  if (ffmpegInstance && ffmpegInstance.loaded) return ffmpegInstance;
+  if (ffmpegLoadPromise) return ffmpegLoadPromise;
 
   ffmpegLoadPromise = (async () => {
     const instance = new FFmpeg();
-    const origin = typeof window !== 'undefined' ? window.location.origin : '';
-    const base = `${origin}/ffmpeg`;
+    const base = `${typeof window !== 'undefined' ? window.location.origin : ''}/ffmpeg`;
     await instance.load({
       classWorkerURL: `${base}/worker.js`,
       coreURL: `${base}/ffmpeg-core.js`,

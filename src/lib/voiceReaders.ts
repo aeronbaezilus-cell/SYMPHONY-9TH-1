@@ -1,13 +1,13 @@
-import { AiVoiceReaderProfile, GeminiTtsVoiceName } from '../types';
+import type { VoiceReaderProfile } from '../types';
 
-export interface GeminiNaturalVoiceMeta {
-  id: GeminiTtsVoiceName;
+export interface GeminiVoiceInfo {
+  id: string;
   label: string;
   tone: string;
   defaultStyle: string;
 }
 
-export const GEMINI_NATURAL_VOICES: GeminiNaturalVoiceMeta[] = [
+export const GEMINI_NATURAL_VOICES: GeminiVoiceInfo[] = [
   {
     id: 'Kore',
     label: 'Kore',
@@ -100,7 +100,7 @@ export const GEMINI_NATURAL_VOICES: GeminiNaturalVoiceMeta[] = [
   },
 ];
 
-export const DEFAULT_AI_VOICE_READERS: AiVoiceReaderProfile[] = [
+export const DEFAULT_AI_VOICE_READERS: VoiceReaderProfile[] = [
   {
     id: 'builtin:kore-audiobook',
     name: 'Kore · Warm Audiobook',
@@ -130,105 +130,73 @@ export const DEFAULT_AI_VOICE_READERS: AiVoiceReaderProfile[] = [
     name: 'Aoede · Literary Reader',
     engine: 'gemini-tts',
     voiceName: 'Aoede',
-    stylePrompt: 'Lyrical, smooth, expressive literary narrator with gentle pauses',
+    stylePrompt: 'Lyrical, expressive, flowing literary fiction voice',
     rate: 1,
     language: 'Auto (EN / ES)',
-    notes: 'Expressive natural voice for fiction, poetry, and philosophy.',
+    notes: 'Smooth phrasing for novels, poetry, and long chapters.',
     isBuiltIn: true,
     createdAt: 3,
   },
   {
     id: 'builtin:zephyr-study',
-    name: 'Zephyr · Study & Focus',
+    name: 'Zephyr · Study & Tech',
     engine: 'gemini-tts',
     voiceName: 'Zephyr',
-    stylePrompt: 'Bright, crisp, articulate academic reader for technical PDFs',
+    stylePrompt: 'Crisp, articulate, focused reader for technical docs and articles',
     rate: 1.05,
     language: 'Auto (EN / ES)',
-    notes: 'Crisp diction for textbooks, papers, and study notes.',
+    notes: 'Clear enunciation for papers, manuals, and research PDFs.',
     isBuiltIn: true,
     createdAt: 4,
   },
   {
-    id: 'builtin:fenrir-dramatic',
-    name: 'Fenrir · Dramatic Saga',
+    id: 'builtin:fenrir-epic',
+    name: 'Fenrir · Dark Epic',
     engine: 'gemini-tts',
     voiceName: 'Fenrir',
-    stylePrompt: 'Rich, dramatic, resonant fiction voice for intense chapters',
-    rate: 1,
+    stylePrompt: 'Resonant, intense dramatic voice suited for epics and thrillers',
+    rate: 0.95,
     language: 'Auto (EN / ES)',
-    notes: 'Dramatic weight for Berserk, Gotham, and action chapters.',
+    notes: 'Rich dramatic presence for immersive fantasy and fiction.',
     isBuiltIn: true,
     createdAt: 5,
   },
   {
-    id: 'builtin:puck-storyteller',
-    name: 'Puck · Lively Storyteller',
-    engine: 'gemini-tts',
-    voiceName: 'Puck',
-    stylePrompt: 'Lively, engaging, natural storyteller with dynamic pacing',
-    rate: 1.05,
+    id: 'builtin:device-auto',
+    name: 'Device Voice · Offline Standard',
+    engine: 'device-tts',
+    voiceName: '',
+    stylePrompt: 'Standard offline system voice on this device',
+    rate: 1,
     language: 'Auto (EN / ES)',
-    notes: 'Great for dialogue-heavy books, comics scripts, and light novels.',
+    notes: 'Runs completely offline using the browser or phone built-in speech voices.',
     isBuiltIn: true,
     createdAt: 6,
   },
-  {
-    id: 'builtin:leda-night',
-    name: 'Leda · Soft Night Reader',
-    engine: 'gemini-tts',
-    voiceName: 'Leda',
-    stylePrompt: 'Gentle, calm, soft-spoken late-night reader',
-    rate: 0.92,
-    language: 'Auto (EN / ES)',
-    notes: 'Unobtrusive calm voice for late-night reading.',
-    isBuiltIn: true,
-    createdAt: 7,
-  },
-  {
-    id: 'builtin:umbriel-noir',
-    name: 'Umbriel · Noir & Sci-Fi',
-    engine: 'gemini-tts',
-    voiceName: 'Umbriel',
-    stylePrompt: 'Atmospheric, calm, intriguing cyberpunk and noir narrator',
-    rate: 0.98,
-    language: 'Auto (EN / ES)',
-    notes: 'Moody tone for Blade Runner, Cyberpunk, and mystery PDFs.',
-    isBuiltIn: true,
-    createdAt: 8,
-  },
 ];
 
-export interface DeviceVoiceOption {
-  voiceURI: string;
-  name: string;
-  lang: string;
-  localService?: boolean;
-  rawId?: string;
-}
-
-export const OFFLINE_STARTER_VOICE_PACK: AiVoiceReaderProfile[] = [
+export const OFFLINE_STARTER_VOICE_PACK: VoiceReaderProfile[] = [
   {
-    id: 'pack:offline-us-warm',
-    name: 'English (US) · Warm Storyteller',
+    id: 'pack:offline-en-warm',
+    name: 'English · Warm Storyteller',
     engine: 'device-tts',
     voiceName: 'persona:Kore',
-    stylePrompt: 'Warm, steady English offline audiobook narrator',
-    rate: 1.0,
+    stylePrompt: 'Warm, balanced offline narrator for English books',
+    rate: 1,
     language: 'English (en-US)',
-    notes: 'Works 100% offline using your phone speech engine.',
+    notes: 'Offline pack voice tuned for steady reading.',
     isBuiltIn: false,
     createdAt: 1001,
   },
   {
-    id: 'pack:offline-us-deep',
-    name: 'English (US) · Deep Chronicle',
+    id: 'pack:offline-en-deep',
+    name: 'English · Deep Chronicle',
     engine: 'device-tts',
     voiceName: 'persona:Charon',
-    stylePrompt: 'Deep, calm, measured narrator for fantasy and history',
+    stylePrompt: 'Deep, unhurried narrator for fiction and history',
     rate: 0.94,
     language: 'English (en-US)',
-    notes: 'Tuned deeper tone for Android offline voice.',
+    notes: 'Offline low-pitch profile for immersive reading.',
     isBuiltIn: false,
     createdAt: 1002,
   },
@@ -250,7 +218,7 @@ export const OFFLINE_STARTER_VOICE_PACK: AiVoiceReaderProfile[] = [
     engine: 'device-tts',
     voiceName: 'persona:Aoede',
     stylePrompt: 'Voz cálida y fluida en español para libros y novelas',
-    rate: 1.0,
+    rate: 1,
     language: 'Spanish (es)',
     notes: 'Lee PDFs en español sin internet usando voces del teléfono.',
     isBuiltIn: false,
@@ -281,28 +249,3 @@ export const OFFLINE_STARTER_VOICE_PACK: AiVoiceReaderProfile[] = [
     createdAt: 1006,
   },
 ];
-
-export function getDeviceNaturalVoices(): DeviceVoiceOption[] {
-  if (typeof window === 'undefined' || !('speechSynthesis' in window)) return [];
-  try {
-    const raw = window.speechSynthesis.getVoices() || [];
-    const sorted = [...raw].sort((a, b) => {
-      const aNatural = /natural|neural|google|samantha|daniel|aria|jenny|monica|paulina/i.test(a.name)
-        ? 0
-        : 1;
-      const bNatural = /natural|neural|google|samantha|daniel|aria|jenny|monica|paulina/i.test(b.name)
-        ? 0
-        : 1;
-      if (aNatural !== bNatural) return aNatural - bNatural;
-      return a.name.localeCompare(b.name);
-    });
-    return sorted.map((v) => ({
-      voiceURI: v.voiceURI || v.name,
-      name: v.name,
-      lang: v.lang,
-      localService: v.localService,
-    }));
-  } catch {
-    return [];
-  }
-}

@@ -1,12 +1,21 @@
-import { Capacitor } from '@capacitor/core';
 import { TextToSpeech } from '@capacitor-community/text-to-speech';
-import { DeviceVoiceOption } from './voiceReaders';
+import { Capacitor } from './pwaNoop';
 
 export const DEFAULT_CLOUD_TTS_ORIGIN =
-  'https://ais-pre-iobwwoq4lomt4vax7zs6bl-854876328213.us-east1.run.app';
+  typeof window !== 'undefined' && window.location?.origin?.startsWith('http')
+    ? window.location.origin
+    : '';
 
 let activeSpeechSessionId = 0;
 const cloudReachableCache = new Map<string, { ok: boolean; checkedAt: number }>();
+
+export interface HybridDeviceVoice {
+  voiceURI: string;
+  rawId: string;
+  name: string;
+  lang: string;
+  localService: boolean;
+}
 
 export function isNativeAndroidRuntime(): boolean {
   try {
@@ -28,26 +37,32 @@ export function isStandaloneHtmlRuntime(): boolean {
   return proto === 'file:' || proto === 'content:' || proto === 'capacitor:';
 }
 
-export function normalizeServerOrigin(raw?: string | null): string {
+function normalizeServerOrigin(raw?: string): string {
   const trimmed = (raw || '').trim().replace(/\/+$/, '');
   if (!trimmed) return '';
   if (/^https?:\/\//i.test(trimmed)) return trimmed;
   return `https://${trimmed}`;
 }
 
-export function resolveTtsApiEndpoint(customBaseUrl?: string | null): string {
+export function resolveTtsApiEndpoint(customBaseUrl?: string): string {
   const custom = normalizeServerOrigin(customBaseUrl);
   if (custom) return `${custom}/api/tts`;
-  if (isNativeAndroidRuntime() || isStandaloneHtmlRuntime() || isDesktopElectronRuntime()) {
+  if (
+    (isNativeAndroidRuntime() || isStandaloneHtmlRuntime() || isDesktopElectronRuntime()) &&
+    DEFAULT_CLOUD_TTS_ORIGIN
+  ) {
     return `${DEFAULT_CLOUD_TTS_ORIGIN}/api/tts`;
   }
   return '/api/tts';
 }
 
-export function resolveHealthApiEndpoint(customBaseUrl?: string | null): string {
+export function resolveHealthApiEndpoint(customBaseUrl?: string): string {
   const custom = normalizeServerOrigin(customBaseUrl);
   if (custom) return `${custom}/api/health`;
-  if (isNativeAndroidRuntime() || isStandaloneHtmlRuntime() || isDesktopElectronRuntime()) {
+  if (
+    (isNativeAndroidRuntime() || isStandaloneHtmlRuntime() || isDesktopElectronRuntime()) &&
+    DEFAULT_CLOUD_TTS_ORIGIN
+  ) {
     return `${DEFAULT_CLOUD_TTS_ORIGIN}/api/health`;
   }
   return '/api/health';
@@ -57,39 +72,23 @@ export function resetCloudTtsReachabilityCache(): void {
   cloudReachableCache.clear();
 }
 
-/**
- * Fast reachability check so the Android APK or Windows Desktop app never waits 14 seconds
- * on an unreachable cloud server before switching to the instant native TTS engine.
- */
-export async function canUseCloudTtsNow(customBaseUrl?: string | null): Promise<boolean> {
-  if (typeof navigator !== 'undefined' && navigator.onLine === false) {
-    return false;
-  }
-
+export async function canUseCloudTtsNow(customBaseUrl?: string): Promise<boolean> {
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) return false;
   const custom = normalizeServerOrigin(customBaseUrl);
-  // In the web app itself (not native APK / standalone file:// / desktop Electron), same-origin /api/tts is fast & direct.
   if (!custom && !isNativeAndroidRuntime() && !isStandaloneHtmlRuntime() && !isDesktopElectronRuntime()) {
     return true;
   }
-
   const healthUrl = resolveHealthApiEndpoint(custom);
   const cached = cloudReachableCache.get(healthUrl);
   const ttlMs = cached?.ok ? 120_000 : 45_000;
-  if (cached && Date.now() - cached.checkedAt < ttlMs) {
-    return cached.ok;
-  }
+  if (cached && Date.now() - cached.checkedAt < ttlMs) return cached.ok;
 
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), 2400);
   try {
     const res = await fetch(healthUrl, { method: 'GET', signal: controller.signal });
     clearTimeout(timer);
-    if (!res.ok) {
-      cloudReachableCache.set(healthUrl, { ok: false, checkedAt: Date.now() });
-      return false;
-    }
-    const ct = res.headers.get('content-type') || '';
-    if (!ct.includes('application/json')) {
+    if (!res.ok || !(res.headers.get('content-type') || '').includes('application/json')) {
       cloudReachableCache.set(healthUrl, { ok: false, checkedAt: Date.now() });
       return false;
     }
@@ -107,11 +106,11 @@ export async function canUseCloudTtsNow(customBaseUrl?: string | null): Promise<
 export function buildTtsCacheKey(
   voiceName: string,
   stylePrompt: string,
-  language: string | undefined,
+  language: string,
   text: string
 ): string {
   const sample = text.slice(0, 2900);
-  let hash = 2166136261;
+  let hash = 0x811c9dc5;
   for (let i = 0; i < sample.length; i += 1) {
     hash ^= sample.charCodeAt(i);
     hash = Math.imul(hash, 16777619);
@@ -119,15 +118,19 @@ export function buildTtsCacheKey(
   return `${voiceName}|${language || 'auto'}|${stylePrompt.slice(0, 40)}|${(hash >>> 0).toString(36)}`;
 }
 
-function formatAndroidVoiceDisplayName(rawName: string, voiceURI: string, lang: string, isOffline?: boolean): string {
+function formatAndroidVoiceDisplayName(
+  rawName: string,
+  voiceURI: string,
+  lang: string,
+  isOffline?: boolean
+): string {
   const id = (voiceURI || rawName || '').trim();
   const baseLabel = (rawName && !/^\s*$/.test(rawName) ? rawName : lang || 'Android Voice').trim();
-  // Android voiceURI often looks like "en-us-x-tpf-local" or "es-es-x-ana-network"
   const match = id.match(/^[a-z]{2,3}-[a-z]{2,4}-x-([a-z0-9]+)-(local|network)$/i);
   if (match) {
-    const code = match[1].toUpperCase();
-    const modeTag = match[2].toLowerCase() === 'local' ? 'Offline' : 'HD Net';
-    return `${baseLabel} · ${code} (${modeTag})`;
+    return `${baseLabel} · ${match[1].toUpperCase()} (${
+      match[2].toLowerCase() === 'local' ? 'Offline' : 'HD Net'
+    })`;
   }
   const tag = isOffline === true ? 'Offline' : isOffline === false ? 'Network' : '';
   if (id && id.toLowerCase() !== baseLabel.toLowerCase() && id.length <= 28) {
@@ -140,41 +143,29 @@ async function waitMs(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
-async function fetchNativeAndroidVoicesWithRetry(): Promise<
-  Array<{
-    voiceURI: string;
-    name: string;
-    lang: string;
-    localService?: boolean;
-  }>
-> {
+async function fetchNativeAndroidVoicesWithRetry() {
   const attempts = [0, 350, 700, 1100];
   for (let i = 0; i < attempts.length; i += 1) {
     if (attempts[i] > 0) await waitMs(attempts[i]);
     try {
       const res = await TextToSpeech.getSupportedVoices();
       const voices = res?.voices || [];
-      if (voices.length > 0) {
-        return voices;
-      }
+      if (voices.length > 0) return voices;
     } catch {
-      // keep retrying briefly while Android TTS binds
+      // Retry when Android TTS binds
     }
   }
   return [];
 }
 
-export async function listHybridDeviceVoices(): Promise<DeviceVoiceOption[]> {
+export async function listHybridDeviceVoices(): Promise<HybridDeviceVoice[]> {
   if (isNativeAndroidRuntime()) {
     try {
-      const voices = await fetchNativeAndroidVoicesWithRetry();
-      return voices
+      return (await fetchNativeAndroidVoicesWithRetry())
         .map((v) => {
           const uri = v.voiceURI || v.name;
           const offline =
-            typeof v.localService === 'boolean'
-              ? v.localService
-              : !/network/i.test(uri);
+            typeof v.localService === 'boolean' ? v.localService : !/network/i.test(uri);
           return {
             voiceURI: uri,
             rawId: uri,
@@ -193,23 +184,18 @@ export async function listHybridDeviceVoices(): Promise<DeviceVoiceOption[]> {
           return a.name.localeCompare(b.name);
         });
     } catch {
-      // fall through to browser speechSynthesis
+      // Fall through to Web Speech API
     }
   }
 
   if (typeof window === 'undefined' || !('speechSynthesis' in window)) return [];
   try {
-    const raw = window.speechSynthesis.getVoices() || [];
-    return [...raw]
+    return [...(window.speechSynthesis.getVoices() || [])]
       .sort((a, b) => {
-        const aNat = /natural|neural|google|samantha|daniel|aria|jenny|monica|paulina/i.test(
-          a.name
-        )
+        const aNat = /natural|neural|google|samantha|daniel|aria|jenny|monica|paulina/i.test(a.name)
           ? 0
           : 1;
-        const bNat = /natural|neural|google|samantha|daniel|aria|jenny|monica|paulina/i.test(
-          b.name
-        )
+        const bNat = /natural|neural|google|samantha|daniel|aria|jenny|monica|paulina/i.test(b.name)
           ? 0
           : 1;
         if (aNat !== bNat) return aNat - bNat;
@@ -243,21 +229,20 @@ export async function stopNativeOrDeviceTts(): Promise<void> {
     try {
       await TextToSpeech.stop();
     } catch {
-      // ignore if idle
+      // Ignore
     }
   }
   if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
     try {
       window.speechSynthesis.cancel();
     } catch {
-      // ignore
+      // Ignore
     }
   }
 }
 
 function getPersonaTuning(personaHint?: string): { pitch: number; slotOffset: number } {
-  const key = (personaHint || '').replace(/^persona:/i, '').toLowerCase();
-  switch (key) {
+  switch ((personaHint || '').replace(/^persona:/i, '').toLowerCase()) {
     case 'charon':
     case 'orus':
       return { pitch: 0.85, slotOffset: 1 };
@@ -277,7 +262,7 @@ function getPersonaTuning(personaHint?: string): { pitch: number; slotOffset: nu
     case 'puck':
       return { pitch: 1.02, slotOffset: 6 };
     default:
-      return { pitch: 1.0, slotOffset: 0 };
+      return { pitch: 1, slotOffset: 0 };
   }
 }
 
@@ -285,12 +270,10 @@ function splitSpeechChunks(text: string, maxChunkLen = 900): string[] {
   const clean = text.replace(/\s+/g, ' ').trim();
   if (!clean) return [];
   if (clean.length <= maxChunkLen) return [clean];
-
   const chunks: string[] = [];
   let cursor = 0;
   while (cursor < clean.length) {
-    const remaining = clean.length - cursor;
-    if (remaining <= maxChunkLen) {
+    if (clean.length - cursor <= maxChunkLen) {
       chunks.push(clean.slice(cursor).trim());
       break;
     }
@@ -302,14 +285,9 @@ function splitSpeechChunks(text: string, maxChunkLen = 900): string[] {
       slice.lastIndexOf('; '),
       slice.lastIndexOf(', ')
     );
-    if (breakAt < maxChunkLen * 0.35) {
-      breakAt = slice.lastIndexOf(' ');
-    }
-    if (breakAt <= 0) {
-      breakAt = maxChunkLen;
-    } else {
-      breakAt += 1;
-    }
+    if (breakAt < maxChunkLen * 0.35) breakAt = slice.lastIndexOf(' ');
+    if (breakAt <= 0) breakAt = maxChunkLen;
+    else breakAt += 1;
     chunks.push(clean.slice(cursor, cursor + breakAt).trim());
     cursor += breakAt;
   }
@@ -326,7 +304,8 @@ export async function speakWithNativeOrDeviceTts(params: {
   onDone?: () => void;
   onError?: (message: string) => void;
 }): Promise<void> {
-  const { text, rate, preferredVoiceUri, languageHint, personaHint, onStart, onDone, onError } = params;
+  const { text, rate, preferredVoiceUri, languageHint, personaHint, onStart, onDone, onError } =
+    params;
   const cleanText = text.replace(/\s+/g, ' ').trim();
   if (!cleanText) {
     onError?.('No readable text on this page.');
@@ -334,8 +313,7 @@ export async function speakWithNativeOrDeviceTts(params: {
   }
 
   const sessionId = ++activeSpeechSessionId;
-
-  const guessLangPrefix = () => {
+  const guessLangPrefix = (): 'en' | 'es' => {
     if (languageHint && /es|span/i.test(languageHint)) return 'es';
     if (languageHint && /en/i.test(languageHint)) return 'en';
     if (/[áéíóúñ¿¡]/i.test(cleanText)) return 'es';
@@ -343,18 +321,17 @@ export async function speakWithNativeOrDeviceTts(params: {
   };
 
   const targetPrefix = guessLangPrefix();
-  const effectivePersona =
+  const { pitch, slotOffset } = getPersonaTuning(
     personaHint ||
-    (preferredVoiceUri?.startsWith('persona:') ? preferredVoiceUri.slice(8) : undefined);
-  const { pitch, slotOffset } = getPersonaTuning(effectivePersona);
-  const clampedRate = Math.min(2.0, Math.max(0.5, rate));
+      (preferredVoiceUri?.startsWith('persona:') ? preferredVoiceUri.slice(8) : undefined)
+  );
+  const clampedRate = Math.min(2, Math.max(0.5, rate));
   const chunks = splitSpeechChunks(cleanText, 900);
 
   if (isNativeAndroidRuntime()) {
     try {
       const voices = await fetchNativeAndroidVoicesWithRetry();
       if (sessionId !== activeSpeechSessionId) return;
-
       let supportedLangs: string[] = [];
       try {
         const langRes = await TextToSpeech.getSupportedLanguages();
@@ -365,35 +342,34 @@ export async function speakWithNativeOrDeviceTts(params: {
 
       let voiceIndex: number | undefined;
       let resolvedLang = targetPrefix === 'es' ? 'es-ES' : 'en-US';
-
       if (voices.length > 0) {
         const directUri =
-          preferredVoiceUri && !preferredVoiceUri.startsWith('persona:') && preferredVoiceUri !== 'Default'
+          preferredVoiceUri &&
+          !preferredVoiceUri.startsWith('persona:') &&
+          preferredVoiceUri !== 'Default'
             ? preferredVoiceUri
             : undefined;
-
         const exactIdx = directUri
           ? voices.findIndex((v) => v.voiceURI === directUri || v.name === directUri)
           : -1;
-
         if (exactIdx >= 0) {
           voiceIndex = exactIdx;
           if (voices[exactIdx].lang) resolvedLang = voices[exactIdx].lang;
         } else {
-          // Collect all voices matching the language prefix (prefer offline local voices)
           const matchingIndices: number[] = [];
           const offlineIndices: number[] = [];
           voices.forEach((v, idx) => {
             if ((v.lang || '').toLowerCase().startsWith(targetPrefix)) {
               matchingIndices.push(idx);
-              const isLocal =
+              if (
                 typeof v.localService === 'boolean'
                   ? v.localService
-                  : !/network/i.test(v.voiceURI || '');
-              if (isLocal) offlineIndices.push(idx);
+                  : !/network/i.test(v.voiceURI || '')
+              ) {
+                offlineIndices.push(idx);
+              }
             }
           });
-
           const pool = offlineIndices.length > 0 ? offlineIndices : matchingIndices;
           if (pool.length > 0) {
             const chosenIdx = pool[slotOffset % pool.length];
@@ -418,18 +394,14 @@ export async function speakWithNativeOrDeviceTts(params: {
           lang: resolvedLang,
           rate: clampedRate,
           pitch,
-          volume: 1.0,
+          volume: 1,
           voice: voiceIndex,
           category: 'playback',
         });
       }
-      if (sessionId === activeSpeechSessionId) {
-        onDone?.();
-      }
+      if (sessionId === activeSpeechSessionId) onDone?.();
       return;
     } catch (err) {
-      // Only fall through to speechSynthesis if speechSynthesis is actually supported;
-      // otherwise surface a clear helpful message.
       if (
         typeof window === 'undefined' ||
         !('speechSynthesis' in window) ||
@@ -454,10 +426,11 @@ export async function speakWithNativeOrDeviceTts(params: {
 
   const voices = window.speechSynthesis.getVoices();
   const directUri =
-    preferredVoiceUri && !preferredVoiceUri.startsWith('persona:') && preferredVoiceUri !== 'Default'
+    preferredVoiceUri &&
+    !preferredVoiceUri.startsWith('persona:') &&
+    preferredVoiceUri !== 'Default'
       ? preferredVoiceUri
       : undefined;
-
   const langMatches = voices.filter((v) => v.lang.toLowerCase().startsWith(targetPrefix));
   const naturalLangMatches = langMatches.filter((v) =>
     /natural|neural|google|samantha|daniel|aria|jenny|monica|paulina/i.test(v.name)
@@ -466,19 +439,15 @@ export async function speakWithNativeOrDeviceTts(params: {
     naturalLangMatches.length > 0
       ? naturalLangMatches
       : langMatches.length > 0
-        ? langMatches
-        : voices;
-
+      ? langMatches
+      : voices;
   const selected =
-    (directUri
-      ? voices.find((v) => v.voiceURI === directUri || v.name === directUri)
-      : undefined) ||
+    (directUri ? voices.find((v) => v.voiceURI === directUri || v.name === directUri) : undefined) ||
     (pool.length > 0 ? pool[slotOffset % pool.length] : undefined) ||
     voices[0];
 
   onStart?.();
-
-  const speakChunkAt = (idx: number) => {
+  const speakChunkAt = (idx: number): void => {
     if (sessionId !== activeSpeechSessionId) return;
     if (idx >= chunks.length) {
       onDone?.();
@@ -494,17 +463,12 @@ export async function speakWithNativeOrDeviceTts(params: {
       utter.lang = targetPrefix === 'es' ? 'es-ES' : 'en-US';
     }
     utter.onend = () => {
-      if (sessionId === activeSpeechSessionId) {
-        speakChunkAt(idx + 1);
-      }
+      if (sessionId === activeSpeechSessionId) speakChunkAt(idx + 1);
     };
     utter.onerror = () => {
-      if (sessionId === activeSpeechSessionId) {
-        onError?.('Unable to read this page aloud.');
-      }
+      if (sessionId === activeSpeechSessionId) onError?.('Unable to read this page aloud.');
     };
     window.speechSynthesis.speak(utter);
   };
-
   speakChunkAt(0);
 }

@@ -1,9 +1,9 @@
-import { DeviceFileEntry, GestureLockSettings } from '../types';
+import type { GestureLockSettings } from '../types';
 
 export const DEFAULT_GESTURE_LOCK_SETTINGS: GestureLockSettings = {
   enabled: false,
-  patternHash: null,
-  patternSalt: null,
+  patternHash: '',
+  patternSalt: '',
   patternLength: 0,
   lockPdfReader: true,
   lockSensitiveFolders: true,
@@ -11,136 +11,91 @@ export const DEFAULT_GESTURE_LOCK_SETTINGS: GestureLockSettings = {
   autoLockMinutes: 5,
 };
 
-/**
- * Android-style 3x3 grid midpoint lookup:
- * dragging straight across an unvisited middle node connects it automatically.
- */
 const BRIDGE_MIDPOINTS: Record<string, number> = {
   '0-2': 1,
   '2-0': 1,
+  '0-6': 3,
+  '6-0': 3,
+  '0-8': 4,
+  '8-0': 4,
+  '1-7': 4,
+  '7-1': 4,
+  '2-6': 4,
+  '6-2': 4,
+  '2-8': 5,
+  '8-2': 5,
   '3-5': 4,
   '5-3': 4,
   '6-8': 7,
   '8-6': 7,
-  '0-6': 3,
-  '6-0': 3,
-  '1-7': 4,
-  '7-1': 4,
-  '2-8': 5,
-  '8-2': 5,
-  '0-8': 4,
-  '8-0': 4,
-  '2-6': 4,
-  '6-2': 4,
 };
 
 export function getMidpointNode(fromNode: number, toNode: number): number | null {
-  const key = `${fromNode}-${toNode}`;
-  return key in BRIDGE_MIDPOINTS ? BRIDGE_MIDPOINTS[key] : null;
+  return BRIDGE_MIDPOINTS[`${fromNode}-${toNode}`] ?? null;
 }
 
 export function normalizeFolderPath(folderPath: string): string {
-  return folderPath
-    .trim()
-    .replace(/\\/g, '/')
-    .replace(/^\/+|\/+$/g, '')
-    .replace(/\/{2,}/g, '/');
+  return (folderPath || '').replace(/^\/+|\/+$/g, '').trim();
 }
 
-export function isFolderOrAncestorLocked(
-  folderPath: string,
-  lockedFolderPaths: string[]
-): boolean {
-  if (!lockedFolderPaths || lockedFolderPaths.length === 0) return false;
-  const cleanTarget = normalizeFolderPath(folderPath);
-  if (!cleanTarget) return false;
-  const lowerTarget = cleanTarget.toLowerCase();
-
-  for (const rawLocked of lockedFolderPaths) {
-    const cleanLocked = normalizeFolderPath(rawLocked).toLowerCase();
-    if (!cleanLocked) continue;
-    if (lowerTarget === cleanLocked || lowerTarget.startsWith(`${cleanLocked}/`)) {
-      return true;
-    }
-  }
-  return false;
+export function isFolderOrAncestorLocked(folderPath: string, lockedFolderPaths: string[]): boolean {
+  const norm = normalizeFolderPath(folderPath).toLowerCase();
+  if (!norm || lockedFolderPaths.length === 0) return false;
+  return lockedFolderPaths.some((locked) => {
+    const clean = normalizeFolderPath(locked).toLowerCase();
+    if (!clean) return false;
+    return norm === clean || norm.startsWith(`${clean}/`);
+  });
 }
 
-export function isEntryInLockedFolder(
-  entry: DeviceFileEntry,
-  lockedFolderPaths: string[]
-): boolean {
-  return isFolderOrAncestorLocked(entry.folderPath, lockedFolderPaths);
+export function isEntryInLockedFolder(entryFolderPath: string, settings: GestureLockSettings): boolean {
+  if (!settings.enabled || !settings.patternHash || !settings.lockSensitiveFolders) return false;
+  return isFolderOrAncestorLocked(entryFolderPath, settings.lockedFolderPaths);
 }
 
-function generateSaltHex(byteLength = 16): string {
-  const bytes = new Uint8Array(byteLength);
-  if (typeof window !== 'undefined' && window.crypto?.getRandomValues) {
-    window.crypto.getRandomValues(bytes);
+function generateSaltHex(): string {
+  const bytes = new Uint8Array(12);
+  if (typeof crypto !== 'undefined' && typeof crypto.getRandomValues === 'function') {
+    crypto.getRandomValues(bytes);
   } else {
-    for (let i = 0; i < byteLength; i++) {
-      bytes[i] = Math.floor(Math.random() * 256);
-    }
+    for (let i = 0; i < bytes.length; i++) bytes[i] = Math.floor(Math.random() * 256);
   }
   return Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
 }
 
-/**
- * Deterministic pure-JS fallback mixer used only when SubtleCrypto is unavailable
- * (e.g., an unencrypted file:// single-HTML origin on older WebViews).
- */
 function fallbackHashString(input: string): string {
-  let h1 = 0x811c9dc5;
-  let h2 = 0xdeadbeef;
-  let h3 = 0x41c6ce57;
-  let h4 = 0x9e3779b9;
+  let h1 = 2166136261;
+  let h2 = 33554467;
   for (let i = 0; i < input.length; i++) {
     const ch = input.charCodeAt(i);
-    h1 = Math.imul(h1 ^ ch, 0x01000193) >>> 0;
-    h2 = Math.imul(h2 ^ (ch + i), 0x85ebca6b) >>> 0;
-    h3 = Math.imul(h3 ^ (ch * 31), 0xc2b2ae35) >>> 0;
-    h4 = Math.imul(h4 ^ (h1 ^ h2), 0x27d4eb2f) >>> 0;
+    h1 ^= ch;
+    h1 = Math.imul(h1, 16777619);
+    h2 ^= ch + i;
+    h2 = Math.imul(h2, 16777619);
   }
-  return (
-    'fb_' +
-    [h1, h2, h3, h4].map((n) => n.toString(16).padStart(8, '0')).join('')
-  );
+  return `${(h1 >>> 0).toString(16).padStart(8, '0')}${(h2 >>> 0).toString(16).padStart(8, '0')}`;
 }
 
 export async function hashGesturePattern(
   pattern: number[],
-  existingSalt?: string | null
+  existingSalt?: string,
 ): Promise<{ hash: string; salt: string }> {
-  const salt = existingSalt || generateSaltHex(16);
+  const salt = existingSalt || generateSaltHex();
   const payload = `symphony9:${salt}:${pattern.join('-')}`;
-
-  if (typeof window !== 'undefined' && window.crypto?.subtle) {
-    try {
-      const encoded = new TextEncoder().encode(payload);
-      const digest = await window.crypto.subtle.digest('SHA-256', encoded);
-      const hex = Array.from(new Uint8Array(digest), (b) =>
-        b.toString(16).padStart(2, '0')
-      ).join('');
-      return { hash: `sha256_${hex}`, salt };
-    } catch {
-      // fall through to deterministic offline hash
+  try {
+    if (typeof crypto !== 'undefined' && crypto.subtle && typeof TextEncoder !== 'undefined') {
+      const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(payload));
+      const hashHex = Array.from(new Uint8Array(digest), (b) => b.toString(16).padStart(2, '0')).join('');
+      return { hash: hashHex, salt };
     }
+  } catch {
+    // Fallback below
   }
-
   return { hash: fallbackHashString(payload), salt };
 }
 
-export async function verifyGesturePattern(
-  pattern: number[],
-  settings: GestureLockSettings
-): Promise<boolean> {
-  if (!settings.patternHash || !settings.patternSalt) return false;
-  if (settings.patternHash.startsWith('fb_')) {
-    const expected = fallbackHashString(
-      `symphony9:${settings.patternSalt}:${pattern.join('-')}`
-    );
-    return expected === settings.patternHash;
-  }
+export async function verifyGesturePattern(pattern: number[], settings: GestureLockSettings): Promise<boolean> {
+  if (!settings.patternHash || pattern.length < 4) return false;
   const { hash } = await hashGesturePattern(pattern, settings.patternSalt);
   return hash === settings.patternHash;
 }

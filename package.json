@@ -1,70 +1,22 @@
 {
   "name": "react-example",
   "private": true,
-  "version": "1.0.0",
-  "description": "Symphony No. 9 local music, audiobook, and PDF player",
-  "author": "Symphony No. 9",
+  "version": "0.0.0",
   "type": "module",
-  "main": "electron/main.cjs",
   "scripts": {
     "dev": "tsx server.ts",
     "start": "node server.ts",
     "build": "vite build",
-    "build:html": "vite build --config vite.singlefile.config.ts",
     "preview": "vite preview",
-    "clean": "rm -rf dist dist-html server.js release-win",
-    "lint": "tsc --noEmit",
-    "apk:bump": "node scripts/bump-android-version.mjs",
-    "apk:sync": "node scripts/bump-android-version.mjs && npm run build && npx cap sync android",
-    "electron:start": "npx --yes electron electron/main.cjs",
-    "build:win": "npm run build && npx --yes electron-builder --win --x64 --publish never"
-  },
-  "build": {
-    "appId": "com.symphonyno9.player",
-    "productName": "Symphony No. 9",
-    "directories": {
-      "output": "release-win"
-    },
-    "files": [
-      "dist/**/*",
-      "electron/**/*",
-      "public/pwa-512x512.png",
-      "package.json"
-    ],
-    "win": {
-      "icon": "public/pwa-512x512.png",
-      "target": [
-        {
-          "target": "nsis",
-          "arch": ["x64"]
-        },
-        {
-          "target": "portable",
-          "arch": ["x64"]
-        }
-      ]
-    },
-    "nsis": {
-      "oneClick": false,
-      "perMachine": false,
-      "allowToChangeInstallationDirectory": true,
-      "createDesktopShortcut": true,
-      "createStartMenuShortcut": true,
-      "shortcutName": "Symphony No. 9"
-    },
-    "portable": {
-      "artifactName": "Symphony-No-9-Portable-${version}.exe"
-    }
+    "clean": "rm -rf dist server.js",
+    "lint": "tsc --noEmit"
   },
   "dependencies": {
     "@audio/decode-mod": "^1.0.0",
     "@capacitor-community/text-to-speech": "^8.0.2",
-    "@capacitor/android": "^8.6.2",
-    "@capacitor/cli": "^8.6.2",
-    "@capacitor/core": "^8.6.2",
     "@ffmpeg/core": "^0.12.10",
     "@ffmpeg/ffmpeg": "^0.12.15",
-    "@google/genai": "^2.4.0",
+    "@google/genai": "^3.7.0",
     "@tailwindcss/vite": "^4.3.3",
     "@tonejs/midi": "^2.0.28",
     "@vitejs/plugin-react": "^6.1.1",
@@ -79,7 +31,6 @@
     "vite-plugin-pwa": "^2.0.0"
   },
   "devDependencies": {
-    "@types/express": "^4.17.21",
     "@types/node": "^22.14.0",
     "@types/react": "^19.3.0",
     "@types/react-dom": "^19.3.0",
@@ -88,6 +39,6 @@
     "tailwindcss": "^4.3.3",
     "tsx": "^4.21.0",
     "typescript": "^7.0.2",
-    "vite-plugin-singlefile": "^2.3.4"
+    "@types/express": "^4.17.21"
   }
 }

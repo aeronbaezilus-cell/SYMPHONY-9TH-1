@@ -1,33 +1,27 @@
-import { DeviceFileEntry } from '../types';
+import type { FileEntry } from '../types';
 import { resolveEntryFile } from './fileSystem';
 import {
   extractFallbackVideoMetaAndPoster,
   shouldPreferUniversalDecodeFirst,
 } from './universalVideoEngine';
 
-export interface VideoExtractedMeta {
+export interface VideoThumbnailMeta {
   duration: number;
   videoWidth: number;
   videoHeight: number;
   coverBlob?: Blob;
 }
 
-/**
- * Extracts a scaled JPEG frame thumbnail, duration, and video pixel dimensions
- * from a local/uploaded video using an offscreen <video> element and canvas,
- * falling back to the universal FFmpeg decoder for legacy codecs (WMV, DivX, MPEG-1/2, RealVideo, DV, etc.).
- */
 export async function extractVideoThumbnailAndMeta(
-  entry: DeviceFileEntry
-): Promise<VideoExtractedMeta | null> {
-  if (shouldPreferUniversalDecodeFirst(entry) && entry.size > 0 && entry.size <= 300 * 1024 * 1024) {
+  entry: FileEntry
+): Promise<VideoThumbnailMeta | null> {
+  if (shouldPreferUniversalDecodeFirst(entry) && entry.size > 0 && entry.size <= 314572800) {
     const universal = await extractFallbackVideoMetaAndPoster(entry);
     if (universal) return universal;
   }
 
   let srcUrl = entry.nativeUrl || '';
   let needsRevoke = false;
-
   if (!srcUrl) {
     const file = entry.file ?? (await resolveEntryFile(entry));
     if (!file) return null;
@@ -35,7 +29,7 @@ export async function extractVideoThumbnailAndMeta(
     needsRevoke = true;
   }
 
-  const nativeMeta = await new Promise<VideoExtractedMeta | null>((resolve) => {
+  const nativeMeta = await new Promise<VideoThumbnailMeta | null>((resolve) => {
     const video = document.createElement('video');
     video.muted = true;
     video.playsInline = true;
@@ -60,14 +54,12 @@ export async function extractVideoThumbnailAndMeta(
         video.removeAttribute('src');
         video.load();
       } catch {
-        // ignore
+        // Ignore cleanup errors
       }
-      if (needsRevoke && srcUrl) {
-        URL.revokeObjectURL(srcUrl);
-      }
+      if (needsRevoke && srcUrl) URL.revokeObjectURL(srcUrl);
     };
 
-    const finish = (result: VideoExtractedMeta | null) => {
+    const finish = (result: VideoThumbnailMeta | null) => {
       if (settled) return;
       settled = true;
       cleanup();
@@ -86,10 +78,8 @@ export async function extractVideoThumbnailAndMeta(
         finish(duration > 0 ? { duration, videoWidth, videoHeight } : null);
         return;
       }
-
       try {
-        const maxDim = 1080;
-        const scale = Math.min(1, maxDim / Math.max(vw, vh));
+        const scale = Math.min(1, 1080 / Math.max(vw, vh));
         const cw = Math.max(2, Math.round(vw * scale));
         const ch = Math.max(2, Math.round(vh * scale));
         const canvas = document.createElement('canvas');
@@ -119,11 +109,8 @@ export async function extractVideoThumbnailAndMeta(
     };
 
     metaTimer = setTimeout(() => {
-      if (video.readyState >= 2) {
-        captureFrame();
-      } else {
-        finish(duration > 0 ? { duration, videoWidth, videoHeight } : null);
-      }
+      if (video.readyState >= 2) captureFrame();
+      else finish(duration > 0 ? { duration, videoWidth, videoHeight } : null);
     }, 4500);
 
     video.onloadedmetadata = () => {
@@ -134,8 +121,9 @@ export async function extractVideoThumbnailAndMeta(
       duration = Number.isFinite(video.duration) && video.duration > 0 ? video.duration : 0;
       videoWidth = video.videoWidth || 0;
       videoHeight = video.videoHeight || 0;
+      const seekTarget =
+        duration > 1.2 ? Math.min(1.5, duration * 0.2) : Math.min(0.25, duration * 0.5);
 
-      const seekTarget = duration > 1.2 ? Math.min(1.5, duration * 0.2) : Math.min(0.25, duration * 0.5);
       frameTimer = setTimeout(() => {
         captureFrame();
       }, 2800);
@@ -188,7 +176,7 @@ export async function extractVideoThumbnailAndMeta(
     return nativeMeta;
   }
 
-  if (entry.size > 0 && entry.size <= 300 * 1024 * 1024) {
+  if (entry.size > 0 && entry.size <= 314572800) {
     const fallbackMeta = await extractFallbackVideoMetaAndPoster(entry);
     if (fallbackMeta) return fallbackMeta;
   }

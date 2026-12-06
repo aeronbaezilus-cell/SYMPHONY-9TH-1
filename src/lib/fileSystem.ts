@@ -1,184 +1,42 @@
-import { DeviceFileEntry, FileCategory } from '../types';
-import { StoredFallbackFile } from './storage';
+import type { FallbackFileRecord, FileCategory, FileEntry } from '../types';
 import { compareFolderPaths, compareNatural } from './sorting';
 
-export const AUDIO_EXTS = new Set([
-  // Standard & Streaming
-  'mp3',
-  'mpga',
-  'mp2',
-  'mp1',
-  'aac',
-  'adts',
-  'm4a',
-  'm4b',
-  'aax',
-  'ogg',
-  'oga',
-  'opus',
-  'weba',
-  'wma',
-  // Lossless
-  'flac',
-  'fla',
-  'alac',
-  'caf',
-  'wv',
-  'wvc',
-  'ape',
-  'mac',
-  'tta',
-  'wav',
-  'aiff',
-  'aif',
-  'aifc',
-  // Surround Sound & Cinema
-  'ac3',
-  'eac3',
-  'ec3',
-  'dts',
-  'dtshd',
-  'dca',
-  'mlp',
-  'thd',
-  'truehd',
-  // Voice, Retro & Niche
-  'amr',
-  '3ga',
-  'awb',
-  'spx',
-  'oma',
-  'aa3',
-  'at3',
-  'omg',
-  'mpc',
-  'mp+',
-  'mpp',
-  'voc',
-  // MIDI & Tracker Modules
-  'mid',
-  'midi',
-  'kar',
-  'rmi',
-  'mod',
-  's3m',
-  'it',
-  'xm',
-  'mptm',
-  'stm',
-  'mtm',
-  '669',
-  'med',
-  'far',
-  'ult',
-  'okt',
-  'umx',
-  'itp',
-  'ptm',
+export const AUDIO_EXTS = new Set<string>([
+  'mp3', 'mpga', 'mp2', 'mp1', 'aac', 'adts', 'm4a', 'm4b', 'aax',
+  'ogg', 'oga', 'opus', 'weba', 'wma', 'flac', 'fla', 'alac', 'caf',
+  'wv', 'wvc', 'ape', 'mac', 'tta', 'wav', 'aiff', 'aif', 'aifc',
+  'ac3', 'eac3', 'ec3', 'dts', 'dtshd', 'dca', 'mlp', 'thd', 'truehd',
+  'amr', '3ga', 'awb', 'spx', 'oma', 'aa3', 'at3', 'omg', 'mpc', 'mp+',
+  'mpp', 'voc', 'mid', 'midi', 'kar', 'rmi', 'mod', 's3m', 'it', 'xm',
+  'mptm', 'stm', 'mtm', '669', 'med', 'far', 'ult', 'okt', 'umx', 'itp', 'ptm',
 ]);
 
-export const AUDIO_FILE_ACCEPT =
-  'audio/*,' +
-  Array.from(AUDIO_EXTS)
-    .map((e) => `.${e}`)
-    .join(',');
+export const AUDIO_FILE_ACCEPT = 'audio/*,' + Array.from(AUDIO_EXTS).map((e) => `.${e}`).join(',');
 
-const PDF_EXTS = new Set(['pdf']);
-const IMAGE_EXTS = new Set(['jpg', 'jpeg', 'png', 'gif', 'webp', 'avif', 'bmp', 'svg']);
-export const VIDEO_EXTS = new Set([
-  // Modern & High-Efficiency
-  'mp4',
-  'm4v',
-  'mkv',
-  'webm',
-  'av1',
-  'obu',
-  'ivf',
-  'h264',
-  '264',
-  'avc',
-  'hevc',
-  'h265',
-  '265',
-  // Standard & Web
-  'mpg',
-  'mpeg',
-  'mpe',
-  'mpv',
-  'm1v',
-  'm2v',
-  'mp2',
-  'vob',
-  'dat',
-  'mod',
-  'tod',
-  'ts',
-  'm2ts',
-  'mts',
-  'avi',
-  'divx',
-  'xvid',
-  'ogv',
-  'ogm',
-  'ogx',
-  // Windows & Apple
-  'wmv',
-  'asf',
-  'wm',
-  'vc1',
-  'mov',
-  'qt',
-  'mqv',
-  // Legacy & Professional
-  '3gp',
-  '3g2',
-  'flv',
-  'f4v',
-  'h261',
-  '261',
-  'h263',
-  '263',
-  'dv',
-  'dif',
-  'mjpeg',
-  'mjpg',
-  'mjp',
-  'drc',
-  'dirac',
-  'vc2',
-  'vp3',
-  'vp5',
-  'vp6',
-  'rm',
-  'rmvb',
-  'rv',
-  'rv10',
-  'rv20',
-  'rv30',
-  'rv40',
-  'nsv',
-  'wtv',
-  'mxf',
+export const PDF_EXTS = new Set<string>(['pdf']);
+
+export const IMAGE_EXTS = new Set<string>([
+  'jpg', 'jpeg', 'png', 'gif', 'webp', 'avif', 'bmp', 'svg',
 ]);
 
-export const VIDEO_FILE_ACCEPT =
-  'video/*,' +
-  Array.from(VIDEO_EXTS)
-    .map((e) => `.${e}`)
-    .join(',');
+export const VIDEO_EXTS = new Set<string>([
+  'mp4', 'm4v', 'mkv', 'webm', 'av1', 'obu', 'ivf', 'h264', '264', 'avc',
+  'hevc', 'h265', '265', 'mpg', 'mpeg', 'mpe', 'mpv', 'm1v', 'm2v', 'mp2',
+  'vob', 'dat', 'mod', 'tod', 'ts', 'm2ts', 'mts', 'avi', 'divx', 'xvid',
+  'ogv', 'ogm', 'ogx', 'wmv', 'asf', 'wm', 'vc1', 'mov', 'qt', 'mqv',
+  '3gp', '3g2', 'flv', 'f4v', 'h261', '261', 'h263', '263', 'dv', 'dif',
+  'mjpeg', 'mjpg', 'mjp', 'drc', 'dirac', 'vc2', 'vp3', 'vp5', 'vp6',
+  'rm', 'rmvb', 'rv', 'rv10', 'rv20', 'rv30', 'rv40', 'nsv', 'wtv', 'mxf',
+]);
 
-/** Any uploaded/local audio file above 15 minutes (900s) is automatically leveled as an audiobook. */
-export const AUDIOBOOK_MIN_DURATION_SEC = 15 * 60;
+export const VIDEO_FILE_ACCEPT = 'video/*,' + Array.from(VIDEO_EXTS).map((e) => `.${e}`).join(',');
 
-export function isAudiobookDuration(durationSec?: number | null): boolean {
-  return typeof durationSec === 'number' && Number.isFinite(durationSec) && durationSec > AUDIOBOOK_MIN_DURATION_SEC;
-}
-
-export async function probeAudioDuration(file: File): Promise<number> {
-  return new Promise<number>((resolve) => {
+export async function probeAudioDuration(file: File | Blob): Promise<number> {
+  return new Promise((resolve) => {
     const audio = new Audio();
     const url = URL.createObjectURL(file);
     let settled = false;
+
     const finish = (val: number) => {
       if (settled) return;
       settled = true;
@@ -189,6 +47,7 @@ export async function probeAudioDuration(file: File): Promise<number> {
       URL.revokeObjectURL(url);
       resolve(Number.isFinite(val) && val > 0 ? val : 0);
     };
+
     const timer = setTimeout(() => finish(0), 6500);
     audio.preload = 'metadata';
     audio.onloadedmetadata = () => finish(audio.duration);
@@ -225,9 +84,7 @@ export function formatDuration(seconds: number): string {
   const h = Math.floor(total / 3600);
   const m = Math.floor((total % 3600) / 60);
   const s = total % 60;
-  if (h > 0) {
-    return `${h}:${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
-  }
+  if (h > 0) return `${h}:${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
   return `${m}:${String(s).padStart(2, '0')}`;
 }
 
@@ -239,40 +96,25 @@ export function supportsFileSystemObserver(): boolean {
   return typeof window !== 'undefined' && 'FileSystemObserver' in window;
 }
 
-interface FileSystemObserverInstance {
-  observe: (
-    handle: FileSystemDirectoryHandle,
-    options?: { recursive?: boolean }
-  ) => Promise<void>;
-  disconnect: () => void;
-}
-
 export function observeDirectoryHandle(
   rootHandle: FileSystemDirectoryHandle,
   onChange: () => void
 ): { active: boolean; disconnect: () => void } {
-  if (!supportsFileSystemObserver()) {
+  if (!supportsFileSystemObserver() || !window.FileSystemObserver) {
     return { active: false, disconnect: () => {} };
   }
   try {
-    const ObserverCtor = (
-      window as unknown as {
-        FileSystemObserver: new (cb: () => void) => FileSystemObserverInstance;
-      }
-    ).FileSystemObserver;
-    const observer = new ObserverCtor(() => {
+    const observer = new window.FileSystemObserver(() => {
       onChange();
     });
-    void observer.observe(rootHandle, { recursive: true }).catch(() => {
-      // Fallback polling stays active even if recursive observe rejects on older engines
-    });
+    observer.observe(rootHandle, { recursive: true }).catch(() => {});
     return {
       active: true,
       disconnect: () => {
         try {
           observer.disconnect();
         } catch {
-          // ignore
+          // Ignore disconnect error
         }
       },
     };
@@ -281,16 +123,16 @@ export function observeDirectoryHandle(
   }
 }
 
-interface PermissionCapableDirHandle extends FileSystemDirectoryHandle {
-  queryPermission?: (desc: { mode: 'read' | 'readwrite' }) => Promise<PermissionState>;
-  requestPermission?: (desc: { mode: 'read' | 'readwrite' }) => Promise<PermissionState>;
+interface PermissionAwareHandle {
+  queryPermission?: (opts: { mode: 'read' | 'readwrite' }) => Promise<PermissionState>;
+  requestPermission?: (opts: { mode: 'read' | 'readwrite' }) => Promise<PermissionState>;
 }
 
 export async function queryDirectoryPermissionState(
   handle: FileSystemDirectoryHandle,
   mode: 'read' | 'readwrite'
 ): Promise<PermissionState> {
-  const h = handle as PermissionCapableDirHandle;
+  const h = handle as unknown as PermissionAwareHandle;
   if (typeof h.queryPermission === 'function') {
     return h.queryPermission({ mode });
   }
@@ -302,7 +144,7 @@ export async function verifyDirectoryPermission(
   readWrite = true
 ): Promise<boolean> {
   try {
-    const h = handle as PermissionCapableDirHandle;
+    const h = handle as unknown as PermissionAwareHandle;
     const mode = readWrite ? 'readwrite' : 'read';
     if (typeof h.queryPermission === 'function' && typeof h.requestPermission === 'function') {
       if ((await h.queryPermission({ mode })) === 'granted') return true;
@@ -319,14 +161,20 @@ export async function verifyDirectoryPermission(
   }
 }
 
-export async function scanDirectoryHandle(
-  rootHandle: FileSystemDirectoryHandle
-): Promise<{ entries: DeviceFileEntry[]; folders: string[] }> {
-  const entries: DeviceFileEntry[] = [];
+type DirectoryWithValues = {
+  values(): AsyncIterable<FileSystemFileHandle | FileSystemDirectoryHandle>;
+};
+
+export async function scanDirectoryHandle(rootHandle: FileSystemDirectoryHandle): Promise<{
+  entries: FileEntry[];
+  folders: string[];
+}> {
+  const entries: FileEntry[] = [];
   const folderSet = new Set<string>();
 
-  async function walk(dir: FileSystemDirectoryHandle, prefix: string) {
-    for await (const handle of dir.values()) {
+  async function walk(dir: FileSystemDirectoryHandle, prefix: string): Promise<void> {
+    const iterableDir = dir as unknown as DirectoryWithValues;
+    for await (const handle of iterableDir.values()) {
       if (handle.name.startsWith('.')) continue;
       const rel = prefix ? `${prefix}/${handle.name}` : handle.name;
       if (handle.kind === 'directory') {
@@ -352,38 +200,33 @@ export async function scanDirectoryHandle(
             file,
           });
         } catch {
-          // Skip unreadable system file
+          // Skip unreadable file handle
         }
       }
     }
   }
 
   await walk(rootHandle, '');
+
   entries.sort((a, b) => {
     const fCmp = compareFolderPaths(a.folderPath, b.folderPath);
     if (fCmp !== 0) return fCmp;
     return compareNatural(a.name, b.name);
   });
-  return { entries, folders: Array.from(folderSet).sort(compareFolderPaths) };
+
+  return {
+    entries,
+    folders: Array.from(folderSet).sort(compareFolderPaths),
+  };
 }
 
-const MAX_IN_MEMORY_MATERIALIZE_BYTES = 128 * 1024 * 1024;
+const MAX_IN_MEMORY_MATERIALIZE_BYTES = 0x8000000; // 128 MB
 
-/**
- * Converts a transient `<input type="file">` File handle (which Android Chrome/WebView
- * backs with temporary `content://` permissions that break after reload) into a
- * durable byte-backed Blob safe for IndexedDB persistence.
- * Large files and 4K videos stay stream-backed so we never duplicate hundreds of MB in RAM.
- */
 export async function materializeFileBlob(file: File, fallbackMime?: string): Promise<Blob> {
   const mime = file.type || fallbackMime || 'application/octet-stream';
   const ext = getExtension(file.name);
-  const isLargeVideo =
-    (mime.startsWith('video/') || VIDEO_EXTS.has(ext)) &&
-    file.size > 32 * 1024 * 1024;
-  if (file.size > MAX_IN_MEMORY_MATERIALIZE_BYTES || isLargeVideo) {
-    return file;
-  }
+  const isLargeVideo = (mime.startsWith('video/') || VIDEO_EXTS.has(ext)) && file.size > 33554432;
+  if (file.size > MAX_IN_MEMORY_MATERIALIZE_BYTES || isLargeVideo) return file;
   try {
     const buffer = await file.arrayBuffer();
     return new Blob([buffer], { type: mime });
@@ -396,20 +239,19 @@ export async function fileListToEntriesAsync(
   files: FileList | File[],
   targetFolder?: string
 ): Promise<{
-  entries: DeviceFileEntry[];
+  entries: FileEntry[];
   folders: string[];
-  fallbackRecords: StoredFallbackFile[];
+  fallbackRecords: FallbackFileRecord[];
 }> {
   const cleanTarget = targetFolder && targetFolder !== 'Internal Storage' ? targetFolder : '';
   const arr = Array.from(files);
-  const entries: DeviceFileEntry[] = [];
+  const entries: FileEntry[] = [];
   const folderSet = new Set<string>();
-  const fallbackRecords: StoredFallbackFile[] = [];
+  const fallbackRecords: FallbackFileRecord[] = [];
 
   for (const file of arr) {
     if (file.name.startsWith('.')) continue;
-    const rawRel = (file as File & { webkitRelativePath?: string }).webkitRelativePath || file.name;
-    const rawParts = rawRel.split('/').filter(Boolean);
+    const rawParts = (file.webkitRelativePath || file.name).split('/').filter(Boolean);
     const rawFolder = rawParts.length > 1 ? rawParts.slice(0, -1).join('/') : '';
     const resolvedFolder = rawFolder
       ? cleanTarget
@@ -468,74 +310,20 @@ export async function fileListToEntriesAsync(
     return compareNatural(a.name, b.name);
   });
 
-  return { entries, folders: Array.from(folderSet).sort(compareFolderPaths), fallbackRecords };
+  return {
+    entries,
+    folders: Array.from(folderSet).sort(compareFolderPaths),
+    fallbackRecords,
+  };
 }
 
-export function fileListToEntries(files: FileList | File[]): {
-  entries: DeviceFileEntry[];
-  folders: string[];
-  fallbackRecords: StoredFallbackFile[];
-} {
-  const arr = Array.from(files);
-  const entries: DeviceFileEntry[] = [];
-  const folderSet = new Set<string>();
-  const fallbackRecords: StoredFallbackFile[] = [];
-
-  for (const file of arr) {
-    if (file.name.startsWith('.')) continue;
-    const rawRel = (file as File & { webkitRelativePath?: string }).webkitRelativePath || file.name;
-    const parts = rawRel.split('/').filter(Boolean);
-    const folderPath = parts.length > 1 ? parts.slice(0, -1).join('/') : '';
-    if (folderPath) {
-      // Add all ancestor folders
-      const segs = folderPath.split('/');
-      let acc = '';
-      for (const s of segs) {
-        acc = acc ? `${acc}/${s}` : s;
-        folderSet.add(acc);
-      }
-    }
-    const id = `local:${rawRel}:${file.size}`;
-    entries.push({
-      id,
-      name: file.name,
-      relativePath: rawRel,
-      folderPath,
-      size: file.size,
-      lastModified: file.lastModified,
-      mimeType: file.type,
-      category: categorizeFile(file.name, file.type),
-      extension: getExtension(file.name),
-      file,
-    });
-
-    fallbackRecords.push({
-      id,
-      name: file.name,
-      relativePath: rawRel,
-      folderPath,
-      size: file.size,
-      lastModified: file.lastModified,
-      mimeType: file.type,
-      blob: file,
-    });
-  }
-
-  entries.sort((a, b) => {
-    const fCmp = compareFolderPaths(a.folderPath, b.folderPath);
-    if (fCmp !== 0) return fCmp;
-    return compareNatural(a.name, b.name);
-  });
-
-  return { entries, folders: Array.from(folderSet).sort(compareFolderPaths), fallbackRecords };
-}
-
-export function fallbackRecordsToEntries(records: StoredFallbackFile[]): {
-  entries: DeviceFileEntry[];
+export function fallbackRecordsToEntries(records: FallbackFileRecord[]): {
+  entries: FileEntry[];
   folders: string[];
 } {
   const folderSet = new Set<string>();
-  const entries: DeviceFileEntry[] = [];
+  const entries: FileEntry[] = [];
+
   for (const rec of records) {
     if (!rec || !rec.name || !rec.blob) continue;
     try {
@@ -567,21 +355,25 @@ export function fallbackRecordsToEntries(records: StoredFallbackFile[]): {
         file,
       });
     } catch {
-      // Skip any unreadable legacy record without aborting remaining uploaded files
+      // Skip malformed stored record
     }
   }
+
   entries.sort((a, b) => {
     const fCmp = compareFolderPaths(a.folderPath, b.folderPath);
     if (fCmp !== 0) return fCmp;
     return compareNatural(a.name, b.name);
   });
-  return { entries, folders: Array.from(folderSet).sort(compareFolderPaths) };
+
+  return {
+    entries,
+    folders: Array.from(folderSet).sort(compareFolderPaths),
+  };
 }
 
-export function findFolderCoverEntry(folderImages: DeviceFileEntry[]): DeviceFileEntry | undefined {
+export function findFolderCoverEntry(folderImages: FileEntry[]): FileEntry | undefined {
   if (folderImages.length === 0) return undefined;
-  const preferredNames = ['cover', 'folder', 'album', 'front', 'artwork', 'albumart', 'thumb'];
-  for (const pref of preferredNames) {
+  for (const pref of ['cover', 'folder', 'album', 'front', 'artwork', 'albumart', 'thumb']) {
     const match = folderImages.find((img) => {
       const base = img.name.replace(/\.[^.]+$/, '').toLowerCase();
       return base === pref || base.startsWith(`${pref}_`) || base.startsWith(`${pref}-`);
@@ -591,14 +383,12 @@ export function findFolderCoverEntry(folderImages: DeviceFileEntry[]): DeviceFil
   return undefined;
 }
 
-export async function resolveEntryFile(entry: DeviceFileEntry): Promise<File | null> {
+export async function resolveEntryFile(entry: FileEntry): Promise<File | null> {
   if (entry.handle) {
     try {
       return await entry.handle.getFile();
     } catch (err) {
-      if ((err as DOMException)?.name === 'NotFoundError') {
-        return null;
-      }
+      if (err instanceof DOMException && err.name === 'NotFoundError') return null;
       return entry.file ?? null;
     }
   }
@@ -635,7 +425,7 @@ export async function writeBytesToFileHandle(
   }
 }
 
-export async function deleteEntryFromHandle(entry: DeviceFileEntry): Promise<boolean> {
+export async function deleteEntryFromHandle(entry: FileEntry): Promise<boolean> {
   if (!entry.parentHandle) return false;
   try {
     await entry.parentHandle.removeEntry(entry.name);
@@ -645,24 +435,17 @@ export async function deleteEntryFromHandle(entry: DeviceFileEntry): Promise<boo
   }
 }
 
-export async function renameEntryInHandle(
-  entry: DeviceFileEntry,
-  newName: string
-): Promise<boolean> {
+export async function renameEntryInHandle(entry: FileEntry, newName: string): Promise<boolean> {
   if (!entry.handle || !entry.parentHandle) return false;
   try {
-    // Chromium supports handle.move(newName)
-    const movable = entry.handle as FileSystemFileHandle & {
-      move?: (name: string) => Promise<void>;
-    };
+    const movable = entry.handle as FileSystemFileHandle & { move?: (name: string) => Promise<void> };
     if (typeof movable.move === 'function') {
       await movable.move(newName);
       return true;
     }
-    // Manual copy + delete fallback
     const file = await entry.handle.getFile();
-    const newHandle = await entry.parentHandle.getFileHandle(newName, { create: true });
-    const writable = await newHandle.createWritable();
+    const targetHandle = await entry.parentHandle.getFileHandle(newName, { create: true });
+    const writable = await targetHandle.createWritable();
     await writable.write(await file.arrayBuffer());
     await writable.close();
     await entry.parentHandle.removeEntry(entry.name);
@@ -705,9 +488,7 @@ export async function writeUploadedFilesToDirectory(
   }
   for (const file of Array.from(files)) {
     try {
-      // Keep uploaded files inside their relative folders when uploaded as a folder or nested batch
-      const rel = (file as File & { webkitRelativePath?: string }).webkitRelativePath || '';
-      const relParts = rel.split('/').filter(Boolean);
+      const relParts = (file.webkitRelativePath || '').split('/').filter(Boolean);
       let targetDir = baseDir;
       if (relParts.length > 1) {
         const subSegs = relParts.slice(0, -1);
@@ -721,7 +502,7 @@ export async function writeUploadedFilesToDirectory(
       await writable.close();
       count++;
     } catch {
-      // skip
+      // Skip write error on individual file
     }
   }
   return count;

@@ -1,7 +1,5 @@
 import { FFFSType } from '@ffmpeg/ffmpeg';
-import type { FFmpeg } from '@ffmpeg/ffmpeg';
-import { DeviceFileEntry } from '../types';
-import { getExtension, resolveEntryFile } from './fileSystem';
+import type { FileEntry } from '../types';
 import {
   abortSharedFFmpegJob,
   enqueueSharedFFmpegJob,
@@ -11,13 +9,26 @@ import {
   hasActiveFFmpegWorkerLoadingOrRunning,
   terminateSharedFFmpegWorker,
 } from './ffmpegShared';
+import { getExtension, resolveEntryFile } from './fileSystem';
 
-export interface CodecFamilyGroup {
-  title: string;
-  codecs: string[];
+export interface UniversalVideoProgress {
+  stage: 'probing' | 'remuxing' | 'decoding';
+  codecLabel: string;
+  progress: number;
 }
 
-export const UNIVERSAL_CODEC_FAMILIES: CodecFamilyGroup[] = [
+export interface UniversalVideoResult {
+  blob: Blob;
+  codecRaw: string;
+  codecLabel: string;
+  audioCodecRaw: string;
+  durationSec: number;
+  width: number;
+  height: number;
+  mode: 'remux' | 'transcode';
+}
+
+export const UNIVERSAL_CODEC_FAMILIES = [
   {
     title: 'Modern & High-Efficiency',
     codecs: ['H.264 (MPEG-4 AVC)', 'H.265 (HEVC)', 'AV1', 'VP8', 'VP9'],
@@ -45,126 +56,34 @@ export const UNIVERSAL_CODEC_FAMILIES: CodecFamilyGroup[] = [
   },
 ];
 
-/**
- * Container/elementary stream extensions where HTML5 <video> either lacks container
- * demuxing support or commonly relies on legacy codecs (WMV, VC-1, DivX, XviD,
- * MPEG-1/2, RealVideo, DV, MJPEG, H.261/H.263, Dirac/VC-2, On2 VP3/VP5/VP6, etc.).
- */
-const UNIVERSAL_PREFER_DECODE_EXTS = new Set([
-  'wmv',
-  'asf',
-  'wm',
-  'vc1',
-  'rm',
-  'rmvb',
-  'rv',
-  'rv10',
-  'rv20',
-  'rv30',
-  'rv40',
-  'divx',
-  'xvid',
-  'mpg',
-  'mpeg',
-  'mpe',
-  'mpv',
-  'm1v',
-  'm2v',
-  'mp2',
-  'vob',
-  'dat',
-  'mod',
-  'tod',
-  'ogv',
-  'ogm',
-  'ogx',
-  'dv',
-  'dif',
-  'mjpeg',
-  'mjpg',
-  'mjp',
-  'h261',
-  '261',
-  'h263',
-  '263',
-  'drc',
-  'dirac',
-  'vc2',
-  'vp3',
-  'vp5',
-  'vp6',
-  'flv',
-  'f4v',
-  'avi',
-  'ts',
-  'm2ts',
-  'mts',
-  'qt',
-  'mqv',
-  'nsv',
-  'wtv',
-  'mxf',
-  'ivf',
-  'obu',
-  'av1',
-  'h264',
-  '264',
-  'avc',
-  'hevc',
-  'h265',
-  '265',
+const UNIVERSAL_PREFER_DECODE_EXTS = new Set<string>([
+  'wmv', 'asf', 'wm', 'vc1', 'rm', 'rmvb', 'rv', 'rv10', 'rv20', 'rv30', 'rv40',
+  'divx', 'xvid', 'mpg', 'mpeg', 'mpe', 'mpv', 'm1v', 'm2v', 'mp2', 'vob', 'dat',
+  'mod', 'tod', 'ogv', 'ogm', 'ogx', 'dv', 'dif', 'mjpeg', 'mjpg', 'mjp', 'h261',
+  '261', 'h263', '263', 'drc', 'dirac', 'vc2', 'vp3', 'vp5', 'vp6', 'flv', 'f4v',
+  'avi', 'ts', 'm2ts', 'mts', 'qt', 'mqv', 'nsv', 'wtv', 'mxf', 'ivf', 'obu',
+  'av1', 'h264', '264', 'avc', 'hevc', 'h265', '265',
 ]);
 
-/** Fast native HTML5 hardware path candidate extensions. */
-export function shouldPreferUniversalDecodeFirst(entry: DeviceFileEntry): boolean {
+export function shouldPreferUniversalDecodeFirst(entry: FileEntry): boolean {
   const ext = getExtension(entry.name);
   return UNIVERSAL_PREFER_DECODE_EXTS.has(ext);
 }
 
-export interface UniversalVideoResult {
-  blob: Blob;
-  codecRaw: string;
-  codecLabel: string;
-  audioCodecRaw: string;
-  durationSec: number;
-  width: number;
-  height: number;
-  mode: 'remux' | 'transcode';
-}
-
-export interface UniversalProgressUpdate {
-  stage: 'loading' | 'probing' | 'remuxing' | 'decoding';
-  codecLabel: string;
-  progress: number; // 0..100
-}
-
-export interface ProbedVideoStreamInfo {
-  durationSec: number;
-  width: number;
-  height: number;
-  videoCodecRaw: string;
-  videoCodecLabel: string;
-  audioCodecRaw: string;
-  hasAudio: boolean;
-}
-
 const DECODED_CACHE_MAX_ENTRIES = 2;
-const DECODED_CACHE_MAX_BYTES = 260 * 1024 * 1024;
+const DECODED_CACHE_MAX_BYTES = 272629760;
 const decodedCache = new Map<string, UniversalVideoResult>();
 
-function cacheKeyForEntry(entry: DeviceFileEntry, forceTranscode: boolean): string {
+function cacheKeyForEntry(entry: FileEntry, forceTranscode: boolean): string {
   return `${entry.id}:${entry.size}:${entry.lastModified}:${forceTranscode ? 'tx' : 'auto'}`;
 }
 
-function putDecodedCache(key: string, result: UniversalVideoResult) {
+function putDecodedCache(key: string, result: UniversalVideoResult): void {
   if (result.blob.size > DECODED_CACHE_MAX_BYTES) return;
   decodedCache.delete(key);
   decodedCache.set(key, result);
-
   let totalBytes = 0;
-  for (const val of decodedCache.values()) {
-    totalBytes += val.blob.size;
-  }
+  for (const val of decodedCache.values()) totalBytes += val.blob.size;
   while (
     (decodedCache.size > DECODED_CACHE_MAX_ENTRIES || totalBytes > DECODED_CACHE_MAX_BYTES) &&
     decodedCache.size > 1
@@ -180,13 +99,11 @@ function putDecodedCache(key: string, result: UniversalVideoResult) {
 export function detectCodecDisplayName(rawCodec: string, rawLine = ''): string {
   const c = rawCodec.toLowerCase().trim();
   const upperLine = rawLine.toUpperCase();
-
   if (c === 'h264' || c === 'avc' || c === 'libx264') return 'H.264 (AVC)';
   if (c === 'hevc' || c === 'h265') return 'H.265 (HEVC)';
   if (c === 'av1' || c === 'libaom-av1' || c === 'libdav1d') return 'AV1';
   if (c === 'vp8' || c === 'libvpx') return 'VP8';
   if (c === 'vp9' || c === 'libvpx-vp9') return 'VP9';
-
   if (c === 'mpeg1video') return 'MPEG-1';
   if (c === 'mpeg2video') return 'MPEG-2';
   if (c === 'msmpeg4v1') return 'MS-MPEG4 v1 (DivX 1)';
@@ -194,20 +111,17 @@ export function detectCodecDisplayName(rawCodec: string, rawLine = ''): string {
   if (c === 'msmpeg4v3' || c === 'msmpeg4') return 'DivX 3 / MS-MPEG4 v3';
   if (c === 'mpeg4') {
     if (upperLine.includes('XVID')) return 'XviD (MPEG-4 ASP)';
-    if (upperLine.includes('DIVX') || upperLine.includes('DX50') || upperLine.includes('DX60')) {
+    if (upperLine.includes('DIVX') || upperLine.includes('DX50') || upperLine.includes('DX60'))
       return 'DivX 4/5/6 (MPEG-4 ASP)';
-    }
     return 'MPEG-4 ASP';
   }
   if (c === 'theora') return 'Theora';
-
   if (c === 'wmv1') return 'WMV1 (WMV 7)';
   if (c === 'wmv2') return 'WMV2 (WMV 8)';
   if (c === 'wmv3' || c === 'wmv3image') return 'WMV3 (WMV 9)';
   if (c === 'vc1' || c === 'vc1image') return 'VC-1 (Windows Media)';
   if (c === 'svq1') return 'Sorenson Video 1';
   if (c === 'svq3') return 'Sorenson Video 3';
-
   if (c === 'h261') return 'H.261';
   if (c === 'h263' || c === 'h263p' || c === 'h263i') return 'H.263';
   if (c === 'dvvideo') return 'DV (Digital Video)';
@@ -222,7 +136,6 @@ export function detectCodecDisplayName(rawCodec: string, rawLine = ''): string {
   if (c === 'rv20') return 'RealVideo G2 (RV20)';
   if (c === 'rv30') return 'RealVideo 8 (RV30)';
   if (c === 'rv40') return 'RealVideo 9/10 (RV40)';
-
   return c ? c.toUpperCase() : 'Universal Video';
 }
 
@@ -235,7 +148,7 @@ function parseHmsToSeconds(hms: string): number {
   return h * 3600 + m * 60 + s;
 }
 
-export function parseFFmpegProbeLogs(logs: string[]): ProbedVideoStreamInfo {
+function parseFFmpegProbeLogs(logs: string[]) {
   let durationSec = 0;
   let width = 0;
   let height = 0;
@@ -247,30 +160,22 @@ export function parseFFmpegProbeLogs(logs: string[]): ProbedVideoStreamInfo {
   for (const line of logs) {
     if (durationSec <= 0) {
       const durMatch = line.match(/Duration:\s*(\d{2}:\d{2}:\d{2}(?:\.\d+)?)/i);
-      if (durMatch) {
-        durationSec = parseHmsToSeconds(durMatch[1]);
-      }
+      if (durMatch) durationSec = parseHmsToSeconds(durMatch[1]);
     }
-
     if (!videoCodecRaw && /Stream\s+#\d+:\d+.*Video:/i.test(line)) {
       videoLineRaw = line;
       const vMatch = line.match(/Video:\s*([a-zA-Z0-9_-]+)/i);
-      if (vMatch) {
-        videoCodecRaw = vMatch[1].toLowerCase();
-      }
+      if (vMatch) videoCodecRaw = vMatch[1].toLowerCase();
       const resMatch = line.match(/,\s*(\d{2,5})x(\d{2,5})(?:[\s,[\]]|$)/);
       if (resMatch) {
         width = parseInt(resMatch[1], 10) || 0;
         height = parseInt(resMatch[2], 10) || 0;
       }
     }
-
     if (!hasAudio && /Stream\s+#\d+:\d+.*Audio:/i.test(line)) {
       hasAudio = true;
       const aMatch = line.match(/Audio:\s*([a-zA-Z0-9_-]+)/i);
-      if (aMatch) {
-        audioCodecRaw = aMatch[1].toLowerCase();
-      }
+      if (aMatch) audioCodecRaw = aMatch[1].toLowerCase();
     }
   }
 
@@ -285,30 +190,23 @@ export function parseFFmpegProbeLogs(logs: string[]): ProbedVideoStreamInfo {
   };
 }
 
-export function abortActiveUniversalVideoJob() {
+export function abortActiveUniversalVideoJob(): void {
   abortSharedFFmpegJob();
 }
 
-const FAST_REMUX_VIDEO_CODECS = new Set(['h264', 'hevc', 'vp8', 'vp9', 'av1']);
-const DIRECT_AUDIO_COPY_CODECS = new Set(['aac', 'mp3', 'mp3float']);
+const FAST_REMUX_VIDEO_CODECS = new Set<string>(['h264', 'hevc', 'vp8', 'vp9', 'av1']);
+const DIRECT_AUDIO_COPY_CODECS = new Set<string>(['aac', 'mp3', 'mp3float']);
 
-function canUseH264StreamCopyForContainer(videoCodecRaw: string, entryExt: string): boolean {
-  if (!FAST_REMUX_VIDEO_CODECS.has(videoCodecRaw)) return false;
-  // Note: VP8/VP9 copy into MP4 is fine in modern Chromium, AV1 copy works too,
-  // HEVC needs hvc1 tag for Safari/Android WebView compatibility.
-  // Avoid copy if container already failed direct MP4 playback unless audio was the blocker.
-  if (entryExt === 'mp4' && videoCodecRaw === 'h264') {
-    return true;
-  }
-  return true;
+function canUseH264StreamCopyForContainer(videoCodecRaw: string, _entryExt: string): boolean {
+  return FAST_REMUX_VIDEO_CODECS.has(videoCodecRaw);
 }
 
 export async function prepareUniversalVideoPlayback(
-  entry: DeviceFileEntry,
+  entry: FileEntry,
   options?: {
     forceTranscode?: boolean;
-    onProgress?: (update: UniversalProgressUpdate) => void;
     signal?: AbortSignal;
+    onProgress?: (p: UniversalVideoProgress) => void;
   }
 ): Promise<UniversalVideoResult> {
   const forceTranscode = Boolean(options?.forceTranscode);
@@ -323,32 +221,16 @@ export async function prepareUniversalVideoPlayback(
     return cached;
   }
 
-  // Cancel any prior active decode job immediately so switching videos is instant
   const myJobId = getNextFFmpegJobId();
   terminateSharedFFmpegWorker();
-
   const onAbort = () => {
-    if (getCurrentFFmpegJobId() === myJobId) {
-      abortActiveUniversalVideoJob();
-    }
+    if (getCurrentFFmpegJobId() === myJobId) abortActiveUniversalVideoJob();
   };
   options?.signal?.addEventListener('abort', onAbort, { once: true });
 
   return enqueueSharedFFmpegJob(async () => {
-    if (options?.signal?.aborted || getCurrentFFmpegJobId() !== myJobId) {
-      throw new DOMException('Cancelled', 'AbortError');
-    }
-
-    options?.onProgress?.({
-      stage: 'loading',
-      codecLabel: 'Universal Decoder',
-      progress: 2,
-    });
-
     const sourceFile = entry.file ?? (await resolveEntryFile(entry));
-    if (!sourceFile) {
-      throw new Error('Could not read video file from storage.');
-    }
+    if (!sourceFile) throw new Error('Could not read video file from storage.');
     if (options?.signal?.aborted || getCurrentFFmpegJobId() !== myJobId) {
       throw new DOMException('Cancelled', 'AbortError');
     }
@@ -358,13 +240,11 @@ export async function prepareUniversalVideoPlayback(
       throw new DOMException('Cancelled', 'AbortError');
     }
 
-    const ext = getExtension(entry.name) || 'bin';
-    const safeExt = ext.replace(/[^a-z0-9]/gi, '') || 'bin';
+    const safeExt = (getExtension(entry.name) || 'bin').replace(/[^a-z0-9]/gi, '') || 'bin';
     const mountDir = `/in_${myJobId}`;
     const inputName = `input.${safeExt}`;
     const inputPath = `${mountDir}/${inputName}`;
     const outPath = `/out_${myJobId}.mp4`;
-
     const logs: string[] = [];
     let currentCodecLabel = 'Universal Video';
     let probedDuration = 0;
@@ -413,7 +293,6 @@ export async function prepareUniversalVideoPlayback(
         progress: 5,
       });
 
-      // Probe stream metadata cleanly
       await ffmpeg.exec(['-hide_banner', '-i', inputPath]);
       if (options?.signal?.aborted || getCurrentFFmpegJobId() !== myJobId) {
         throw new DOMException('Cancelled', 'AbortError');
@@ -422,7 +301,6 @@ export async function prepareUniversalVideoPlayback(
       const probed = parseFFmpegProbeLogs(logs);
       currentCodecLabel = probed.videoCodecLabel;
       probedDuration = probed.durationSec;
-
       if (!probed.videoCodecRaw) {
         throw new Error('No decodable video stream found inside this file.');
       }
@@ -430,26 +308,17 @@ export async function prepareUniversalVideoPlayback(
       let usedMode: 'remux' | 'transcode' = 'transcode';
       let exitCode = -1;
 
-      const tryFastRemux =
-        !forceTranscode && canUseH264StreamCopyForContainer(probed.videoCodecRaw, safeExt);
-
-      if (tryFastRemux) {
+      if (!forceTranscode && canUseH264StreamCopyForContainer(probed.videoCodecRaw, safeExt)) {
         options?.onProgress?.({
           stage: 'remuxing',
           codecLabel: currentCodecLabel,
           progress: 20,
         });
-
         const remuxArgs = ['-hide_banner', '-i', inputPath, '-map', '0:v:0'];
-        if (probed.hasAudio) {
-          remuxArgs.push('-map', '0:a:0?');
-        } else {
-          remuxArgs.push('-an');
-        }
+        if (probed.hasAudio) remuxArgs.push('-map', '0:a:0?');
+        else remuxArgs.push('-an');
         remuxArgs.push('-c:v', 'copy');
-        if (probed.videoCodecRaw === 'hevc') {
-          remuxArgs.push('-tag:v', 'hvc1');
-        }
+        if (probed.videoCodecRaw === 'hevc') remuxArgs.push('-tag:v', 'hvc1');
         if (probed.hasAudio) {
           if (DIRECT_AUDIO_COPY_CODECS.has(probed.audioCodecRaw)) {
             remuxArgs.push('-c:a', 'copy');
@@ -458,19 +327,11 @@ export async function prepareUniversalVideoPlayback(
           }
         }
         remuxArgs.push('-movflags', '+faststart', outPath);
-
         exitCode = await ffmpeg.exec(remuxArgs);
-        if (exitCode === 0) {
-          usedMode = 'remux';
-        } else {
-          await ffmpeg.deleteFile(outPath).catch(() => {});
-        }
+        if (exitCode === 0) usedMode = 'remux';
+        else await ffmpeg.deleteFile(outPath).catch(() => {});
       }
 
-      // Universal Software Decode -> H.264 + AAC MP4
-      // Handles MPEG-1, MPEG-2, MPEG-4 ASP, DivX 1-6, XviD, Theora,
-      // WMV 1/2/3/9, VC-1, Sorenson 1/3, H.261, H.263, DV, MJPEG,
-      // Cinepak, Dirac/VC-2, On2 VP3/VP5/VP6, RealVideo, and SW fallback for HEVC/AV1/VP9/H.264.
       if (exitCode !== 0) {
         usedMode = 'transcode';
         options?.onProgress?.({
@@ -478,13 +339,6 @@ export async function prepareUniversalVideoPlayback(
           codecLabel: currentCodecLabel,
           progress: 8,
         });
-
-        // Cap software WASM encode width at 1920 for smooth mobile performance while keeping aspect ratio & even dims
-        const vfScale =
-          probed.width > 1920
-            ? 'scale=1920:-2,format=yuv420p'
-            : 'scale=trunc(iw/2)*2:trunc(ih/2)*2,format=yuv420p';
-
         const baseArgs = [
           '-hide_banner',
           '-i',
@@ -492,7 +346,9 @@ export async function prepareUniversalVideoPlayback(
           '-map',
           '0:v:0',
           '-vf',
-          vfScale,
+          probed.width > 1920
+            ? 'scale=1920:-2,format=yuv420p'
+            : 'scale=trunc(iw/2)*2:trunc(ih/2)*2,format=yuv420p',
           '-c:v',
           'libx264',
           '-preset',
@@ -504,7 +360,6 @@ export async function prepareUniversalVideoPlayback(
           '-pix_fmt',
           'yuv420p',
         ];
-
         const argsWithAudio = probed.hasAudio
           ? [
               ...baseArgs,
@@ -523,17 +378,9 @@ export async function prepareUniversalVideoPlayback(
           : [...baseArgs, '-an', '-movflags', '+faststart', outPath];
 
         exitCode = await ffmpeg.exec(argsWithAudio);
-
-        // If proprietary legacy audio codec failed to decode, retry video-only so visual track still plays
         if (exitCode !== 0 && probed.hasAudio) {
           await ffmpeg.deleteFile(outPath).catch(() => {});
-          exitCode = await ffmpeg.exec([
-            ...baseArgs,
-            '-an',
-            '-movflags',
-            '+faststart',
-            outPath,
-          ]);
+          exitCode = await ffmpeg.exec([...baseArgs, '-an', '-movflags', '+faststart', outPath]);
         }
       }
 
@@ -550,10 +397,9 @@ export async function prepareUniversalVideoPlayback(
       }
       const copyBuf = new Uint8Array(outData.byteLength);
       copyBuf.set(outData);
-      const blob = new Blob([copyBuf.buffer], { type: 'video/mp4' });
 
       const result: UniversalVideoResult = {
-        blob,
+        blob: new Blob([copyBuf.buffer], { type: 'video/mp4' }),
         codecRaw: probed.videoCodecRaw,
         codecLabel: currentCodecLabel,
         audioCodecRaw: probed.audioCodecRaw,
@@ -562,7 +408,6 @@ export async function prepareUniversalVideoPlayback(
         height: probed.height,
         mode: usedMode,
       };
-
       putDecodedCache(cacheKey, result);
       options?.onProgress?.({
         stage: usedMode === 'remux' ? 'remuxing' : 'decoding',
@@ -581,40 +426,30 @@ export async function prepareUniversalVideoPlayback(
   });
 }
 
-/**
- * Lightweight single-frame + metadata extractor via FFmpeg for legacy codecs
- * (WMV, RealVideo, DivX, XviD, MPEG-1/2, DV, Sorenson, etc.) when HTML5 <video> fails.
- */
-export async function extractFallbackVideoMetaAndPoster(entry: DeviceFileEntry): Promise<{
+export async function extractFallbackVideoMetaAndPoster(entry: FileEntry): Promise<{
   duration: number;
   videoWidth: number;
   videoHeight: number;
   coverBlob?: Blob;
 } | null> {
-  // Never steal worker from active playback
-  if (hasActiveFFmpegWorkerLoadingOrRunning()) {
-    return null;
-  }
-
+  if (hasActiveFFmpegWorkerLoadingOrRunning()) return null;
   return enqueueSharedFFmpegJob(async () => {
     const jobStamp = Date.now() + Math.floor(Math.random() * 1000);
     const sourceFile = entry.file ?? (await resolveEntryFile(entry));
     if (!sourceFile) return null;
 
-    let ffmpeg: FFmpeg;
+    let ffmpeg;
     try {
       ffmpeg = await getSharedLoadedFFmpeg();
     } catch {
       return null;
     }
 
-    const ext = getExtension(entry.name) || 'bin';
-    const safeExt = ext.replace(/[^a-z0-9]/gi, '') || 'bin';
+    const safeExt = (getExtension(entry.name) || 'bin').replace(/[^a-z0-9]/gi, '') || 'bin';
     const mountDir = `/thumb_in_${jobStamp}`;
     const inputName = `input.${safeExt}`;
     const inputPath = `${mountDir}/${inputName}`;
     const thumbPath = `/thumb_${jobStamp}.jpg`;
-
     const logs: string[] = [];
     const handleLog = ({ message }: { message: string }) => {
       logs.push(message);
@@ -628,13 +463,10 @@ export async function extractFallbackVideoMetaAndPoster(entry: DeviceFileEntry):
         { blobs: [{ name: inputName, data: sourceFile }] },
         mountDir
       );
-
       await ffmpeg.exec(['-hide_banner', '-i', inputPath]);
       const probed = parseFFmpegProbeLogs(logs);
-
       const seekSec =
         probed.durationSec > 1.2 ? Math.min(1.5, probed.durationSec * 0.2).toFixed(2) : '0';
-
       let code = await ffmpeg.exec([
         '-hide_banner',
         '-ss',
@@ -649,7 +481,6 @@ export async function extractFallbackVideoMetaAndPoster(entry: DeviceFileEntry):
         '3',
         thumbPath,
       ]);
-
       if (code !== 0 && seekSec !== '0') {
         code = await ffmpeg.exec([
           '-hide_banner',
@@ -674,11 +505,7 @@ export async function extractFallbackVideoMetaAndPoster(entry: DeviceFileEntry):
           coverBlob = new Blob([copy.buffer], { type: 'image/jpeg' });
         }
       }
-
-      if (probed.durationSec <= 0 && probed.width <= 0 && !coverBlob) {
-        return null;
-      }
-
+      if (probed.durationSec <= 0 && probed.width <= 0 && !coverBlob) return null;
       return {
         duration: probed.durationSec,
         videoWidth: probed.width,
