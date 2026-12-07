@@ -1,18 +1,90 @@
 import tailwindcss from '@tailwindcss/vite';
 import react from '@vitejs/plugin-react';
-import {VitePWA} from 'vite-plugin-pwa';
 import fs from 'fs';
 import path from 'path';
-import {defineConfig} from 'vite';
+import {defineConfig, type Plugin, type ResolvedConfig} from 'vite';
+import {VitePWA} from 'vite-plugin-pwa';
+
+function ffmpegAssetsPlugin(): Plugin {
+  const assetSources: Record<string, string> = {
+    'ffmpeg-core.js': path.resolve(__dirname, 'node_modules/@ffmpeg/core/dist/esm/ffmpeg-core.js'),
+    'ffmpeg-core.wasm': path.resolve(__dirname, 'node_modules/@ffmpeg/core/dist/esm/ffmpeg-core.wasm'),
+    'worker.js': path.resolve(__dirname, 'node_modules/@ffmpeg/ffmpeg/dist/esm/worker.js'),
+    'const.js': path.resolve(__dirname, 'node_modules/@ffmpeg/ffmpeg/dist/esm/const.js'),
+    'errors.js': path.resolve(__dirname, 'node_modules/@ffmpeg/ffmpeg/dist/esm/errors.js'),
+    'utils.js': path.resolve(__dirname, 'node_modules/@ffmpeg/ffmpeg/dist/esm/utils.js'),
+  };
+
+  let resolvedConfig: ResolvedConfig | null = null;
+
+  const createMiddleware = () => {
+    return (
+      req: {url?: string},
+      res: {
+        setHeader: (k: string, v: string) => void;
+        end: (data?: Buffer) => void;
+      },
+      next: () => void,
+    ) => {
+      const cleanUrl = (req.url || '').split('?')[0];
+      if (!cleanUrl.startsWith('/ffmpeg/')) {
+        next();
+        return;
+      }
+      const fileName = path.posix.basename(cleanUrl);
+      const srcPath = assetSources[fileName];
+      if (!srcPath || !fs.existsSync(srcPath)) {
+        next();
+        return;
+      }
+      res.setHeader(
+        'Content-Type',
+        fileName.endsWith('.wasm') ? 'application/wasm' : 'application/javascript; charset=utf-8',
+      );
+      res.setHeader('Access-Control-Allow-Origin', '*');
+      fs.createReadStream(srcPath).pipe(res as unknown as NodeJS.WritableStream);
+    };
+  };
+
+  return {
+    name: 'symphony-ffmpeg-assets',
+    configResolved(config) {
+      resolvedConfig = config;
+    },
+    configureServer(server) {
+      server.middlewares.use(createMiddleware());
+    },
+    configurePreviewServer(server) {
+      server.middlewares.use(createMiddleware());
+    },
+    closeBundle() {
+      if (!resolvedConfig || resolvedConfig.command !== 'build') return;
+      const outDir = path.resolve(resolvedConfig.root, resolvedConfig.build.outDir, 'ffmpeg');
+      fs.mkdirSync(outDir, {recursive: true});
+      for (const [fileName, srcPath] of Object.entries(assetSources)) {
+        if (fs.existsSync(srcPath)) {
+          fs.copyFileSync(srcPath, path.join(outDir, fileName));
+        }
+      }
+    },
+  };
+}
 
 export default defineConfig(() => {
   return {
     plugins: [
       react(),
       tailwindcss(),
+      ffmpegAssetsPlugin(),
       VitePWA({
         registerType: 'autoUpdate',
-        includeAssets: ['favicon.png', 'apple-touch-icon.png', 'icon.svg'],
+        includeAssets: [
+          'favicon.png',
+          'apple-touch-icon.png',
+          'pwa-192x192.png',
+          'pwa-512x512.png',
+          'pwa-maskable-512x512.png',
+        ],
         manifest: {
           id: '/',
           name: 'Symphony No. 9',
@@ -46,38 +118,67 @@ export default defineConfig(() => {
           ],
         },
         workbox: {
-          maximumFileSizeToCacheInBytes: 10 * 1024 * 1024,
+          maximumFileSizeToCacheInBytes: 6 * 1024 * 1024,
           globPatterns: ['**/*.{js,css,html,ico,png,svg,woff,woff2,mjs}'],
-          globIgnores: ['**/assets/aistudio/**'],
+          globIgnores: ['**/symphony-no-9.html', '**/ffmpeg/**'],
+          runtimeCaching: [
+            {
+              urlPattern: /\/ffmpeg\/.*/i,
+              handler: 'CacheFirst',
+              options: {
+                cacheName: 'ffmpeg-wasm-cache',
+                expiration: {
+                  maxEntries: 12,
+                  maxAgeSeconds: 60 * 60 * 24 * 365,
+                },
+                cacheableResponse: {
+                  statuses: [0, 200],
+                },
+              },
+            },
+            {
+              urlPattern: /^https:\/\/fonts\.googleapis\.com\/.*/i,
+              handler: 'CacheFirst',
+              options: {
+                cacheName: 'google-fonts-cache',
+                expiration: {
+                  maxEntries: 10,
+                  maxAgeSeconds: 60 * 60 * 24 * 365,
+                },
+                cacheableResponse: {
+                  statuses: [0, 200],
+                },
+              },
+            },
+            {
+              urlPattern: /^https:\/\/fonts\.gstatic\.com\/.*/i,
+              handler: 'CacheFirst',
+              options: {
+                cacheName: 'gstatic-fonts-cache',
+                expiration: {
+                  maxEntries: 10,
+                  maxAgeSeconds: 60 * 60 * 24 * 365,
+                },
+                cacheableResponse: {
+                  statuses: [0, 200],
+                },
+              },
+            },
+          ],
         },
         devOptions: {
-          enabled: true,
+          enabled: process.env.DISABLE_HMR !== 'true',
           type: 'module',
         },
       }),
-      // Copies src/assets into dist/ so root-relative URLs like
-      // "/src/assets/images/..." (e.g. generate_image output) still resolve
-      // in production builds. Do not remove.
-      {
-        name: 'copy-unbundled-src-assets',
-        apply: 'build',
-        closeBundle(error?: Error): void {
-          if (error) {
-            return;
-          }
-          const distDir = path.resolve(__dirname, 'dist');
-          const srcAssets = path.resolve(__dirname, 'src/assets');
-          const distAssets = path.resolve(distDir, 'src/assets');
-          if (fs.existsSync(distDir) && fs.existsSync(srcAssets)) {
-            fs.cpSync(srcAssets, distAssets, {recursive: true, force: true});
-          }
-        },
-      },
     ],
     resolve: {
       alias: {
         '@': path.resolve(__dirname, '.'),
       },
+    },
+    build: {
+      target: ['es2020', 'chrome87', 'safari14'],
     },
     server: {
       // HMR is disabled in AI Studio via DISABLE_HMR env var.
