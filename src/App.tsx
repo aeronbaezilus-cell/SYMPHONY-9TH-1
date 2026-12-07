@@ -20,8 +20,8 @@ import { blobToLockScreenDataUrl, clearAndroidMediaNotification, configureNative
 import { checkNativeStoragePermissions, createNativeFolder, dataUrlToBlob, deleteNativeFile, getNativeAudioMetadata, getNativeVideoMetadata, isNativeAndroidStorageAvailable, renameNativeFile, requestNativeOverlayPermission, requestNativeStorageAccess, requestVideoHardwareAcceleration, saveNativeDownloadFile, scanNativeInternalStorage, writeNativeAudioFilePreservingDate } from "./lib/nativeStorage";
 import { DEFAULT_PDF_THEME, PDF_THEME_PRESETS, generatePdfThumbnail } from "./lib/pdfEngine";
 import { compareFolderPaths, compareNatural } from "./lib/sorting";
-import { DEFAULT_AMBIENT_AUDIO_CONFIG, DEFAULT_PERMISSIONS, DEFAULT_WALLPAPER_CONFIG, clampWallpaperIntervalMinutes, clearAllUploadedLibraryData, deleteFallbackFile, deletePdfState, deletePlaylist, deleteTrackRecord, deleteUniverseImage, deleteWallpaper, exportLibraryBackup, importLibraryBackup, loadActivePdfTheme, loadActiveVoiceReaderId, loadAllTrackRecords, loadAmbientAudioConfig, loadCachedLibrarySnapshot, loadCustomVoiceReaders, loadFallbackFiles, loadGestureLockSettings, loadPdfStates, loadPermissions, loadPlaylists, loadRootDirectoryHandle, loadSavedLinks, loadTtsServerUrl, loadUniverseImages, loadWallpaperConfig, loadWallpaperFolders, loadWallpapers, requestPersistentStorage, saveActivePdfTheme, saveActiveVoiceReaderId, saveAmbientAudioConfig, saveCachedLibrarySnapshot, saveCustomVoiceReaders, saveFallbackFilesBatch, saveGestureLockSettings, savePdfState, savePermissions, savePlaylist, saveRootDirectoryHandle, saveSavedLinks, saveTrackRecord, saveTtsServerUrl, saveUniverseImage, saveWallpaper, saveWallpaperConfig, saveWallpaperFolders, trackMetadataFromRecord, updateFallbackFileData } from "./lib/storage";
-import { getCachedUniversalAudio, isMidiExtension, isTrackerModuleExtension, prepareUniversalAudioPlayback, probeUniversalAudioMetaAndTags, shouldPreferUniversalAudioDecode } from "./lib/universalAudioEngine";
+import { DEFAULT_AMBIENT_AUDIO_CONFIG, DEFAULT_PERMISSIONS, DEFAULT_WALLPAPER_CONFIG, clampWallpaperIntervalMinutes, clearAllUploadedLibraryData, deleteFallbackFile, deletePdfState, deletePlaylist, deleteTrackRecord, deleteUniverseImage, deleteWallpaper, exportLibraryBackup, importLibraryBackup, loadActivePdfTheme, loadActiveVoiceReaderId, loadActiveVoiceReaderIdSync, loadAllTrackRecords, loadAmbientAudioConfig, loadCachedLibrarySnapshot, loadCustomVoiceReaders, loadCustomVoiceReadersSync, loadFallbackFiles, loadGestureLockSettings, loadPdfStates, loadPermissions, loadPlaylists, loadRootDirectoryHandle, loadSavedLinks, loadTtsServerUrl, loadUniverseImages, loadWallpaperConfig, loadWallpaperFolders, loadWallpapers, requestPersistentStorage, saveActivePdfTheme, saveActiveVoiceReaderId, saveAmbientAudioConfig, saveCachedLibrarySnapshot, saveCustomVoiceReaders, saveFallbackFilesBatch, saveGestureLockSettings, savePdfState, savePermissions, savePlaylist, saveRootDirectoryHandle, saveSavedLinks, saveTrackRecord, saveTtsServerUrl, saveUniverseImage, saveWallpaper, saveWallpaperConfig, saveWallpaperFolders, trackMetadataFromRecord, updateFallbackFileData } from "./lib/storage";
+import { getCachedUniversalAudio, isDirectJsDecodableExtension, prepareUniversalAudioPlayback, probeUniversalAudioMetaAndTags, shouldPreferUniversalAudioDecode, shouldPreferUniversalAudioDecodeAsync } from "./lib/universalAudioEngine";
 import { extractVideoThumbnailAndMeta } from "./lib/videoThumbnail";
 import { DEFAULT_AI_VOICE_READERS } from "./lib/voiceReaders";
 import { FileCode2, FileText, FolderOpen, HardDrive, Lock, Maximize2, Monitor, Music, Pause, Play, Repeat, ShieldCheck, Shuffle, SkipBack, SkipForward, Smartphone, Volume2, Wallpaper } from "lucide-react";
@@ -65,6 +65,7 @@ export default function App() {
 	const playSeqRef = useRef(0);
 	const universalAudioAbortRef = useRef<AbortController | null>(null);
 	const universalAudioAttemptedRef = useRef<Set<string>>(new Set());
+	const universalAudioRequiredRef = useRef<Set<string>>(new Set());
 	const [queueIds, setQueueIds] = useState<string[]>(() => {
 		try {
 			const raw = localStorage.getItem("symphony_queue_ids_v1");
@@ -172,8 +173,10 @@ export default function App() {
 	const [aiError, setAiError] = useState<string | null>(null);
 	const [openPdfEntry, setOpenPdfEntry] = useState<FileEntry | null>(null);
 	const [savedLinks, setSavedLinks] = useState<SavedLink[]>([]);
-	const [customVoiceReaders, setCustomVoiceReaders] = useState<VoiceReaderProfile[]>([]);
-	const [activeVoiceReaderId, setActiveVoiceReaderId] = useState("builtin:kore-audiobook");
+	const [customVoiceReaders, setCustomVoiceReaders] = useState<VoiceReaderProfile[]>(() => loadCustomVoiceReadersSync());
+	const customVoiceReadersRef = useRef<VoiceReaderProfile[]>(customVoiceReaders);
+	customVoiceReadersRef.current = customVoiceReaders;
+	const [activeVoiceReaderId, setActiveVoiceReaderId] = useState(() => loadActiveVoiceReaderIdSync());
 	const [ttsServerUrl, setTtsServerUrl] = useState("");
 	const [pdfSoundEnabled, setPdfSoundEnabled] = useState(() => {
 		try {
@@ -745,7 +748,7 @@ export default function App() {
 		const safeLoad = <T,>(fn: () => Promise<T>, fallback: T): Promise<T> => fn().catch(() => fallback);
 		const mergeAndSortEntries = (primary: FileEntry[], fallbackEntries: FileEntry[]): FileEntry[] => {
 			const combinedMap = new Map<string, FileEntry>();
-			for (const e of primary) if (e.category !== "video") combinedMap.set(e.id, e);
+			for (const e of primary) combinedMap.set(e.id, e);
 			for (const e of fallbackEntries) if (!combinedMap.has(e.id)) combinedMap.set(e.id, e);
 			return Array.from(combinedMap.values()).sort((a, b) => {
 				const fCmp = compareFolderPaths(a.folderPath, b.folderPath);
@@ -755,20 +758,28 @@ export default function App() {
 		};
 		(async () => {
 			try {
+				if (typeof localStorage !== "undefined" && !localStorage.getItem("symphony_uploaded_media_purged_20261207")) {
+					await safeLoad(clearAllUploadedLibraryData, undefined);
+					try {
+						localStorage.setItem("symphony_uploaded_media_purged_20261207", "1");
+					} catch {
+						// Ignore storage write failure
+					}
+				}
 				const recordsPromise = safeLoad(loadAllTrackRecords, {});
 				const wallpapersPromise = safeLoad(loadWallpapers, []);
 				const wpFoldersPromise = safeLoad(loadWallpaperFolders, []);
 				const pdfStatesPromise = safeLoad(loadPdfStates, {});
 				const uniImgsPromise = safeLoad(loadUniverseImages, {});
-				const customReadersPromise = safeLoad(loadCustomVoiceReaders, []);
 				const fallbackFilesPromise = safeLoad(loadFallbackFiles, []);
-				const [perms, pls, wpCfg, wpFolders, pdfTheme, links, activeReaderId, savedHandle, cachedSnapshot, gestureCfg, savedTtsUrl] = await Promise.all([
+				const [perms, pls, wpCfg, wpFolders, pdfTheme, links, customReaders, activeReaderId, savedHandle, cachedSnapshot, gestureCfg, savedTtsUrl] = await Promise.all([
 					safeLoad(loadPermissions, DEFAULT_PERMISSIONS),
 					safeLoad(loadPlaylists, []),
 					safeLoad(loadWallpaperConfig, DEFAULT_WALLPAPER_CONFIG),
 					wpFoldersPromise,
 					safeLoad(loadActivePdfTheme, DEFAULT_PDF_THEME),
 					safeLoad(loadSavedLinks, []),
+					safeLoad(loadCustomVoiceReaders, []),
 					safeLoad(loadActiveVoiceReaderId, "builtin:kore-audiobook"),
 					safeLoad(loadRootDirectoryHandle, null),
 					safeLoad(loadCachedLibrarySnapshot, null),
@@ -783,10 +794,18 @@ export default function App() {
 				setWallpaperConfig(wpCfg);
 				setActivePdfTheme(pdfTheme);
 				setSavedLinks(links);
+				if (customReaders.length > 0) {
+					const current = customVoiceReadersRef.current;
+					const seen = new Set(current.map((r) => r.id));
+					const merged = [...current, ...customReaders.filter((r) => !seen.has(r.id))];
+					customVoiceReadersRef.current = merged;
+					setCustomVoiceReaders(merged);
+					saveCustomVoiceReaders(merged);
+				}
 				setActiveVoiceReaderId(activeReaderId);
 				setGestureLockSettings(gestureCfg);
 				setTtsServerUrl(savedTtsUrl);
-				const cachedEntries = ((cachedSnapshot === null || cachedSnapshot === undefined ? undefined : cachedSnapshot.entries) || []).filter((e) => e.category !== "video");
+				const cachedEntries = (cachedSnapshot === null || cachedSnapshot === undefined ? undefined : cachedSnapshot.entries) || [];
 				const cachedFolders = (cachedSnapshot === null || cachedSnapshot === undefined ? undefined : cachedSnapshot.folders) || [];
 				if (cachedEntries.length > 0) {
 					const instantEntries = mergeAndSortEntries(cachedEntries, []);
@@ -796,12 +815,11 @@ export default function App() {
 					if ((cachedSnapshot === null || cachedSnapshot === undefined ? undefined : cachedSnapshot.source) === "native") setNativeStorageConnected(true);
 					setLibraryHydrating(false);
 				}
-				const [records, wps, pdfs, uniImgs, customReaders, fallbackFiles] = await Promise.all([
+				const [records, wps, pdfs, uniImgs, fallbackFiles] = await Promise.all([
 					recordsPromise,
 					wallpapersPromise,
 					pdfStatesPromise,
 					uniImgsPromise,
-					customReadersPromise,
 					fallbackFilesPromise
 				]);
 				if (cancelled) return;
@@ -810,7 +828,6 @@ export default function App() {
 				setWallpapers(wps);
 				setPdfStates(pdfs);
 				setUniverseImages(uniImgs);
-				setCustomVoiceReaders(customReaders);
 				const fallbackConverted = fallbackFiles.length > 0 ? fallbackRecordsToEntries(fallbackFiles) : null;
 				const fallbackEntryList = (fallbackConverted === null || fallbackConverted === undefined ? undefined : fallbackConverted.entries) || [];
 				const fallbackFolderList = (fallbackConverted === null || fallbackConverted === undefined ? undefined : fallbackConverted.folders) || [];
@@ -845,7 +862,7 @@ export default function App() {
 							await new Promise((r) => setTimeout(r, 1400));
 							if (cancelled) return;
 						}
-						const nativeScan = await scanNativeInternalStorage({ includeVideos: false });
+						const nativeScan = await scanNativeInternalStorage({ includeVideos: true });
 						if (!cancelled && nativeScan) {
 							const combined = mergeAndSortEntries(nativeScan.entries, fallbackEntryList);
 							const combinedFolders = Array.from(/* @__PURE__ */ new Set([...nativeScan.folders, ...fallbackFolderList])).sort(compareFolderPaths);
@@ -869,15 +886,14 @@ export default function App() {
 						if ((await queryDirectoryPermissionState(savedHandle, "readwrite") === "granted" ? "granted" : await queryDirectoryPermissionState(savedHandle, "read")) === "granted") {
 							const scanned = await scanDirectoryHandle(savedHandle);
 							if (!cancelled) {
-								const nonVideoScanned = scanned.entries.filter((e) => e.category !== "video");
-								const combined = mergeAndSortEntries(nonVideoScanned, fallbackEntryList);
+								const combined = mergeAndSortEntries(scanned.entries, fallbackEntryList);
 								const combinedFolders = Array.from(/* @__PURE__ */ new Set([...scanned.folders, ...fallbackFolderList])).sort(compareFolderPaths);
 								setEntries((prev) => {
 									return prev.map((e) => `${e.id}:${e.size}:${e.lastModified}`).join("|") === combined.map((e) => `${e.id}:${e.size}:${e.lastModified}`).join("|") ? prev : combined;
 								});
 								setFolders(combinedFolders);
 								setNeedsReconnect(false);
-								saveCachedLibrarySnapshot(nonVideoScanned, scanned.folders, "fs", savedHandle.name);
+								saveCachedLibrarySnapshot(scanned.entries, scanned.folders, "fs", savedHandle.name);
 							}
 						} else setNeedsReconnect(true);
 					} catch {
@@ -1306,7 +1322,7 @@ export default function App() {
 			syncInFlightRef.current = true;
 			setSyncing(true);
 			try {
-				const nativeScan = await scanNativeInternalStorage({ includeVideos: false });
+				const nativeScan = await scanNativeInternalStorage({ includeVideos: true });
 				if (nativeScan) {
 					const prevEntries = entriesRef.current;
 					const localEntries = prevEntries.filter((e) => !e.id.startsWith("native:"));
@@ -1334,24 +1350,24 @@ export default function App() {
 		setSyncing(true);
 		try {
 			const scanned = await scanDirectoryHandle(target);
-			const nonVideoScannedEntries = scanned.entries.filter((e) => e.category !== "video");
+			const scannedEntries = scanned.entries;
 			const isSameRoot = lastScannedHandleRef.current === target;
 			lastScannedHandleRef.current = target;
 			const prevEntries = entriesRef.current;
 			const prevFsEntries = prevEntries.filter((e) => e.id.startsWith("fs:"));
 			const prevFsIds = new Set(prevFsEntries.map((e) => e.id));
 			const localEntries = prevEntries.filter((e) => !e.id.startsWith("fs:"));
-			const nextIds = new Set(nonVideoScannedEntries.map((e) => e.id));
+			const nextIds = new Set(scannedEntries.map((e) => e.id));
 			const removedFsEntries = isSameRoot ? prevFsEntries.filter((e) => !nextIds.has(e.id)) : [];
-			const addedFsEntries = isSameRoot ? nonVideoScannedEntries.filter((e) => !prevFsIds.has(e.id)) : [];
-			const mergedEntries = localEntries.length > 0 ? [...nonVideoScannedEntries, ...localEntries] : nonVideoScannedEntries;
+			const addedFsEntries = isSameRoot ? scannedEntries.filter((e) => !prevFsIds.has(e.id)) : [];
+			const mergedEntries = localEntries.length > 0 ? [...scannedEntries, ...localEntries] : scannedEntries;
 			const localFolders = localEntries.map((e) => e.folderPath).filter(Boolean);
 			setEntries((prev) => {
 				return prev.map((e) => `${e.id}:${e.size}:${e.lastModified}`).join("|") === mergedEntries.map((e) => `${e.id}:${e.size}:${e.lastModified}`).join("|") ? prev : mergedEntries;
 			});
 			setFolders(Array.from(/* @__PURE__ */ new Set([...scanned.folders, ...localFolders])).sort(compareFolderPaths));
 			setNeedsReconnect(false);
-			saveCachedLibrarySnapshot(nonVideoScannedEntries, scanned.folders, "fs", target.name);
+			saveCachedLibrarySnapshot(scannedEntries, scanned.folders, "fs", target.name);
 			if (addedFsEntries.length > 0) {
 				const now = Date.now();
 				const newAudio = addedFsEntries.filter((e) => e.category === "audio");
@@ -1454,7 +1470,7 @@ export default function App() {
 					pendingNativeScanRef.current = true;
 					permRes = await requestNativeStorageAccess(true);
 				}
-				const nativeScan = await scanNativeInternalStorage({ includeVideos: false });
+				const nativeScan = await scanNativeInternalStorage({ includeVideos: true });
 				if (nativeScan && (nativeScan.entries.length > 0 || permRes.granted || permRes.allFilesGranted)) {
 					const localEntries = entriesRef.current.filter((e) => !e.id.startsWith("native:"));
 					const combined = [...nativeScan.entries, ...localEntries].sort((a, b) => {
@@ -1481,7 +1497,9 @@ export default function App() {
 						return nextPerms;
 					});
 					const songCount = combined.filter((e) => e.category === "audio").length;
-					showToast(`Scanned ${songCount} song${songCount === 1 ? "" : "s"} across ${combinedFolders.length} folder${combinedFolders.length === 1 ? "" : "s"}`);
+					const videoCount = combined.filter((e) => e.category === "video").length;
+					const pdfCount = combined.filter((e) => e.category === "pdf").length;
+					showToast(`Scanned ${songCount} songs, ${videoCount} videos, ${pdfCount} PDFs`);
 					return;
 				}
 				showToast("Allow storage access on your phone — scanning automatically when you return");
@@ -1542,11 +1560,13 @@ export default function App() {
 				setPermissions((prevPerms) => {
 					const nextOverlay = justGrantedOverlay ? true : Boolean(perm.overlayGranted && prevPerms.displayOverOtherApps);
 					const nextAllFiles = perm.allFilesGranted || prevPerms.allFilesAccess;
-					const nextMusic = perm.granted || prevPerms.musicAndAudio;
-					if (prevPerms.allFilesAccess === nextAllFiles && prevPerms.musicAndAudio === nextMusic && prevPerms.displayOverOtherApps === nextOverlay) return prevPerms;
+					const nextMedia = perm.granted || prevPerms.musicAndAudio;
+					const nextVideos = perm.granted || nextAllFiles || prevPerms.photosAndVideos;
+					if (prevPerms.allFilesAccess === nextAllFiles && prevPerms.musicAndAudio === nextMedia && prevPerms.photosAndVideos === nextVideos && prevPerms.displayOverOtherApps === nextOverlay) return prevPerms;
 					const updated = {
 						...prevPerms,
-						musicAndAudio: nextMusic,
+						musicAndAudio: nextMedia,
+						photosAndVideos: nextVideos,
 						allFilesAccess: nextAllFiles,
 						displayOverOtherApps: nextOverlay
 					};
@@ -1556,7 +1576,7 @@ export default function App() {
 				});
 				if ((pendingNativeScanRef.current || nativeStorageConnected) && (perm.granted || perm.allFilesGranted)) {
 					pendingNativeScanRef.current = false;
-					const nativeScan = await scanNativeInternalStorage({ includeVideos: false });
+					const nativeScan = await scanNativeInternalStorage({ includeVideos: true });
 					if (nativeScan) {
 						const localEntries = entriesRef.current.filter((e) => !e.id.startsWith("native:"));
 						const combined = [...nativeScan.entries, ...localEntries].sort((a, b) => {
@@ -1584,7 +1604,7 @@ export default function App() {
 		if (isNativeAndroidStorageAvailable()) {
 			pendingNativeScanRef.current = true;
 			const permRes = await requestNativeStorageAccess(true);
-			const nativeScan = await scanNativeInternalStorage({ includeVideos: false });
+			const nativeScan = await scanNativeInternalStorage({ includeVideos: true });
 			if (nativeScan && (nativeScan.entries.length > 0 || permRes.granted || permRes.allFilesGranted)) {
 				pendingNativeScanRef.current = false;
 				const localEntries = entriesRef.current.filter((e) => !e.id.startsWith("native:"));
@@ -1608,7 +1628,7 @@ export default function App() {
 				setPermissions(nextPerms);
 				await savePermissions(nextPerms);
 				setPermissionsOpen(false);
-				showToast(`Connected Internal Storage (${nativeScan.entries.length} songs & files)`);
+				showToast(`Connected Internal Storage (${nativeScan.entries.length} songs, videos & PDFs)`);
 				return;
 			}
 			showToast("Allow storage permission in Android Settings, then return to auto-scan.");
@@ -2045,11 +2065,15 @@ export default function App() {
 			const isBook = Boolean(prev === null || prev === undefined ? undefined : prev.isAudiobook);
 			audio.src = blobUrl;
 			audio.volume = volumeRef.current;
-			audio.playbackRate = isBook ? audiobookSpeedRef.current : 1;
+			audio.playbackRate = isBook ? audiobookSpeedRef.current : audioSettingsRef.current.playbackSpeed;
+			if ("preservesPitch" in audio) audio.preservesPitch = audioSettingsRef.current.preservePitch;
+			resumeAudioDspIfAttached(audio);
+			syncAudioDsp(audio, audioSettingsRef.current);
 			setCurrentTrackId(trackId);
 			if (decoded.durationSec > 0) setDuration(decoded.durationSec);
 			await audio.play();
 			if (playSeqRef.current !== mySeq) return;
+			universalAudioRequiredRef.current.add(trackId);
 			setIsPlaying(true);
 			if (decoded.durationSec > 0 || decoded.title || decoded.artist || decoded.album || decoded.genre || decoded.year !== undefined) {
 				const updated = {
@@ -2281,8 +2305,18 @@ export default function App() {
 		if (queueListIds && queueListIds.length > 0) setQueueIds(queueListIds);
 		else if (!queueIds.includes(trackId)) setQueueIds((prev) => [...prev, trackId]);
 		const ext = getExtension(target.name);
+		universalAudioAttemptedRef.current.delete(trackId);
 		const decoderChoice = audioSettingsRef.current.decoder;
-		const needsUniversalFirst = decoderChoice === "ffmpeg" ? true : decoderChoice === "system" ? isTrackerModuleExtension(ext) || isMidiExtension(ext) : shouldPreferUniversalAudioDecode(target);
+		let needsUniversalFirst =
+			decoderChoice === "ffmpeg"
+				? true
+				: decoderChoice === "system"
+					? isDirectJsDecodableExtension(ext) || universalAudioRequiredRef.current.has(trackId)
+					: universalAudioRequiredRef.current.has(trackId) || shouldPreferUniversalAudioDecode(target);
+		if (!needsUniversalFirst && decoderChoice === "hybrid") {
+			needsUniversalFirst = await shouldPreferUniversalAudioDecodeAsync(target);
+			if (playSeqRef.current !== mySeq) return;
+		}
 		let srcUrl: string | null = null;
 		let resolvedFileDirect: File | null = null;
 		let universalDecoded: Awaited<ReturnType<typeof prepareUniversalAudioPlayback>> | null = null;
@@ -2564,7 +2598,7 @@ export default function App() {
 		if (!entry) return;
 		const ext = getExtension(entry.name);
 		const dec = audioSettingsRef.current.decoder;
-		if (dec === "ffmpeg" ? true : dec === "system" ? isTrackerModuleExtension(ext) || isMidiExtension(ext) : shouldPreferUniversalAudioDecode(entry)) return;
+		if (dec === "ffmpeg" ? true : dec === "system" ? isDirectJsDecodableExtension(ext) || universalAudioRequiredRef.current.has(nextId) : universalAudioRequiredRef.current.has(nextId) || shouldPreferUniversalAudioDecode(entry)) return;
 		gaplessPreloadingIdRef.current = nextId;
 		try {
 			let url: string | null = null;
@@ -4289,21 +4323,23 @@ export default function App() {
 									setActiveVoiceReaderId(id);
 									saveActiveVoiceReaderId(id);
 								}} onSaveCustomVoiceReader={(reader) => {
-									setCustomVoiceReaders((prev) => {
-										const next = [reader, ...prev.filter((r) => r.id !== reader.id)];
-										saveCustomVoiceReaders(next);
-										return next;
-									});
-									showToast(`Saved AI voice reader "${reader.name}"`);
+									const normalized: VoiceReaderProfile = {
+										...reader,
+										isBuiltIn: false
+									};
+									const next = [normalized, ...customVoiceReadersRef.current.filter((r) => r.id !== normalized.id)];
+									customVoiceReadersRef.current = next;
+									setCustomVoiceReaders(next);
+									void saveCustomVoiceReaders(next);
+									showToast(`Saved AI voice reader "${normalized.name}"`);
 								}} onDeleteCustomVoiceReader={(id) => {
-									setCustomVoiceReaders((prev) => {
-										const next = prev.filter((r) => r.id !== id);
-										saveCustomVoiceReaders(next);
-										return next;
-									});
+									const next = customVoiceReadersRef.current.filter((r) => r.id !== id);
+									customVoiceReadersRef.current = next;
+									setCustomVoiceReaders(next);
+									void saveCustomVoiceReaders(next);
 									if (activeVoiceReaderId === id) {
 										setActiveVoiceReaderId("builtin:kore-audiobook");
-										saveActiveVoiceReaderId("builtin:kore-audiobook");
+										void saveActiveVoiceReaderId("builtin:kore-audiobook");
 									}
 								}} onImportPdfFiles={handlePickMultipleFiles} onOpenPermissions={() => setPermissionsOpen(true)} onDeleteFile={handleDeleteFile} wallpaperActive={isWallpaperVisible} gestureLockEnabled={isGestureLockActive} lockPdfReader={gestureLockSettings.lockPdfReader} isSecurityUnlocked={isSecurityUnlocked} onOpenSecuritySettings={handleOpenGestureSecurity} onLockNow={lockSecurityNow} isPcLayout={isPcDimension} />}
       {workspace === "files" && <FilesWorkspace allEntries={entries} libraryHydrating={libraryHydrating} folders={folders} trackMetaMap={trackMetaMap} videoMetaMap={videoMetaMap} pdfStates={pdfStates} hasLiveFolder={Boolean(rootHandle)} linkedFolderName={(rootHandle === null || rootHandle === undefined ? undefined : rootHandle.name) || null} realTimeSyncEnabled={permissions.realTimeSyncEnabled} syncing={syncing} onOpenPermissions={() => setPermissionsOpen(true)} onManualSync={() => syncLiveDirectory()} onCreateFolder={handleCreateFolder} onUploadToFolder={handleUploadToFolder} onRenameFile={handleRenameFile} onDeleteFile={handleDeleteFile} onDeleteFiles={handleDeleteFiles} onOpenAudio={(entry) => {

@@ -2,12 +2,17 @@ import type { FallbackFileRecord, FileCategory, FileEntry } from '../types';
 import { compareFolderPaths, compareNatural } from './sorting';
 
 export const AUDIO_EXTS = new Set<string>([
-  'mp3', 'mpga', 'mp2', 'mp1', 'aac', 'adts', 'm4a', 'm4b', 'aax',
-  'ogg', 'oga', 'opus', 'weba', 'wma', 'flac', 'fla', 'alac', 'caf',
-  'wv', 'wvc', 'ape', 'mac', 'tta', 'wav', 'aiff', 'aif', 'aifc',
+  'mp3', 'mpga', 'mp2', 'mp1', 'aac', 'adts', 'aacp', 'heaac', 'm4a', 'm4b', 'm4p', 'mp4a', 'aax',
+  'ogg', 'oga', 'opus', 'weba', 'mka', 'wma', 'flac', 'fla', 'alac', 'caf',
+  'wv', 'wvc', 'ape', 'mac', 'tta', 'wav', 'wave', 'aiff', 'aif', 'aifc',
   'ac3', 'eac3', 'ec3', 'dts', 'dtshd', 'dca', 'mlp', 'thd', 'truehd',
-  'amr', '3ga', 'awb', 'spx', 'oma', 'aa3', 'at3', 'omg', 'mpc', 'mp+',
-  'mpp', 'voc', 'mid', 'midi', 'kar', 'rmi', 'mod', 's3m', 'it', 'xm',
+  'amr', '3ga', 'awb', 'spx', 'oma', 'aa3', 'at3', 'omg', 'mpc', 'mp+', 'mpp',
+  'ra', 'ram', 'rmj', 'ra3', 'lpc', 'cook', 'sipr', 'rmx',
+  'f4a', 'nelly', 'nmf',
+  'pcm', 'raw', 'lpcm', 's16le', 's16be', 's24le', 's32le', 'f32le', 'sw', 'sl',
+  'ulaw', 'ul', 'mulaw', 'u8', 'alaw', 'al', 'au', 'snd', 'adpcm', 'ima', 'vox', 'adx', 'sf', 'voc',
+  'dsf', 'dff', 'dsd',
+  'smf', 'mid', 'midi', 'kar', 'rmi', 'mod', 's3m', 'it', 'xm',
   'mptm', 'stm', 'mtm', '669', 'med', 'far', 'ult', 'okt', 'umx', 'itp', 'ptm',
 ]);
 

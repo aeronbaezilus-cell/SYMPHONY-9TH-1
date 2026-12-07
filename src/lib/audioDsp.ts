@@ -35,7 +35,7 @@ export const DEFAULT_AUDIO_ENGINE_SETTINGS: AudioEngineSettings = {
   fadeInMs: 4000,
   fadeOutEnabled: true,
   fadeOutMs: 4000,
-  decoder: 'system',
+  decoder: 'hybrid',
   equalizerToUse: 'builtin',
   equalizer: DEFAULT_EQUALIZER_CONFIG,
   disallowPlayAtZeroVolume: true,
@@ -68,7 +68,7 @@ export function loadAudioEngineSettings(): AudioEngineSettings {
     const decoder =
       parsed.decoder === 'system' || parsed.decoder === 'ffmpeg' || parsed.decoder === 'hybrid'
         ? parsed.decoder
-        : 'system';
+        : 'hybrid';
     const equalizerToUse =
       parsed.equalizerToUse === 'builtin' || parsed.equalizerToUse === 'system'
         ? parsed.equalizerToUse

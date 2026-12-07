@@ -5,6 +5,7 @@ import { AUDIO_FILE_ACCEPT, VIDEO_FILE_ACCEPT, formatBytes, formatDuration, reso
 import { parseAudioFileTags } from "../lib/id3";
 import { findActiveLyricIndex, parseLyricsText } from "../lib/lyrics";
 import { compareNatural, formatShortAddedDate, loadSortState, resolveAudioYear, saveSortState, sortLibraryItems } from "../lib/sorting";
+import { loadVideoProgressMapSync } from "../lib/storage";
 import { AudioSettingsModal } from "./AudioSettingsModal";
 import { LiveLyricsView } from "./LiveLyricsView";
 import { PWAInstallButton } from "./PWAInstallButton";
@@ -360,6 +361,11 @@ export const AudioWorkspace = ({ audioEntries, videoEntries, videoMetaMap = {}, 
 	const [pcStudioLyricsMsg, setPcStudioLyricsMsg] = useState<string | null>(null);
 	const pcStudioLyricsFileRef = useRef<HTMLInputElement | null>(null);
 	const [playingVideoEntry, setPlayingVideoEntry] = useState<FileEntry | null>(null);
+	const [videoProgressVersion, setVideoProgressVersion] = useState(0);
+	const videoProgressMap = useMemo(() => {
+		void videoProgressVersion;
+		return loadVideoProgressMapSync();
+	}, [videoProgressVersion]);
 	const audiobookUploadInputRef = useRef<HTMLInputElement | null>(null);
 	const manualAudiobookUploadInputRef = useRef<HTMLInputElement | null>(null);
 	const videoUploadInputRef = useRef<HTMLInputElement | null>(null);
@@ -1854,11 +1860,14 @@ export const AudioWorkspace = ({ audioEntries, videoEntries, videoMetaMap = {}, 
             {sortedVideoEntries.map((vid) => {
 										const isPicked = smartPick.pickedSet.has(vid.id);
 										const vMeta = videoMetaMap[vid.id];
+										const vProg = videoProgressMap[vid.id];
+										const vPct = vProg && vProg.duration > 0 ? Math.min(100, Math.max(0, Math.round((vProg.currentTime / vProg.duration) * 100))) : 0;
 										const cleanTitle = vid.name.replace(/\.[^.]+$/, "");
 										const shortSide = vMeta?.videoWidth && vMeta?.videoHeight ? Math.min(vMeta.videoWidth, vMeta.videoHeight) : vMeta?.videoHeight || vMeta?.videoWidth || 0;
 										const resLabel = shortSide > 0 ? `${shortSide}P` : "";
 										const durLabel = vMeta?.duration && vMeta.duration > 0 ? formatDuration(vMeta.duration) : "";
-										const videoSubline = resLabel && durLabel ? `${resLabel} | ${durLabel}` : durLabel || resLabel || `${vid.extension.toUpperCase()} · ${formatBytes(vid.size)}`;
+										const resumeLabel = vProg && vProg.currentTime >= 3 ? `Resume ${formatDuration(vProg.currentTime)}` : "";
+										const videoSubline = [resLabel, durLabel || `${vid.extension.toUpperCase()} · ${formatBytes(vid.size)}`, resumeLabel].filter(Boolean).join(" · ");
 										return <div key={vid.id} data-pick-id={vid.id} onTouchStart={(e) => smartPick.handleRowTouchStart(vid.id, e)} onTouchEnd={smartPick.handleRowTouchEnd} onTouchCancel={smartPick.handleRowTouchEnd} className={`lightweight-row flex min-h-[76px] w-full items-center gap-2.5 rounded-2xl px-3 py-2 transition-colors ${isPcLayout ? "border border-white/10 bg-zinc-950/50" : ""} ${smartPick.pickMode ? "select-none" : ""} ${isPicked ? "" : "hover:bg-white/10"}`} style={isPicked ? { backgroundColor: theme.accentSoftBg } : undefined}>
               {smartPick.pickMode && <div data-pick-rail="true" role="checkbox" aria-checked={isPicked} aria-label={`Select ${vid.name}`} onTouchStart={(e) => smartPick.handleRailTouchStart(vid.id, e)} onMouseDown={(e) => smartPick.handleRailMouseDown(vid.id, e)} onClick={(e) => {
 													e.stopPropagation();
@@ -1884,8 +1893,11 @@ export const AudioWorkspace = ({ audioEntries, videoEntries, videoMetaMap = {}, 
 													onPauseAudio();
 													setPlayingVideoEntry(vid);
 												}} className="flex min-w-0 flex-1 items-center gap-4 text-left focus:outline-none">
-                <div className="flex h-[64px] w-[114px] shrink-0 items-center justify-center overflow-hidden rounded-xl border border-white/10 bg-zinc-900/90" style={{ color: theme.accentLight }}>
+                <div className="relative flex h-[64px] w-[114px] shrink-0 items-center justify-center overflow-hidden rounded-xl border border-white/10 bg-zinc-900/90" style={{ color: theme.accentLight }}>
                   {(vMeta === null || vMeta === undefined ? undefined : vMeta.coverUrl) ? <img src={vMeta.coverUrl} alt={cleanTitle} loading="lazy" decoding="async" referrerPolicy="no-referrer" className="h-full w-full object-cover" /> : <Film className="h-5 w-5" />}
+                  {vPct > 0 && <div className="absolute inset-x-0 bottom-0 h-1 bg-black/70">
+                    <div className="h-full" style={{ width: `${vPct}%`, backgroundColor: theme.accentLight }} />
+                  </div>}
                 </div>
                 <div className="min-w-0 flex-1">
                   <p className={`truncate text-[15px] font-semibold leading-snug ${isPicked ? "" : "text-white"}`} style={isPicked ? { color: theme.accentLight } : undefined}>
@@ -4746,7 +4758,7 @@ export const AudioWorkspace = ({ audioEntries, videoEntries, videoMetaMap = {}, 
       </div>
     </div>
   </div>}
-  <VideoPlayerModal entry={playingVideoEntry} videoPlaylist={sortedVideoEntries} deviceSubtitles={subtitleEntries} accentColor={wallpaperActive ? theme.accentLight : "#38bdf8"} onSelectVideo={(next) => setPlayingVideoEntry(next)} onClose={() => setPlayingVideoEntry(null)} />
+  <VideoPlayerModal entry={playingVideoEntry} videoPlaylist={sortedVideoEntries} deviceSubtitles={subtitleEntries} accentColor={wallpaperActive ? theme.accentLight : "#38bdf8"} onSelectVideo={(next) => setPlayingVideoEntry(next)} onProgressUpdated={() => setVideoProgressVersion((v) => v + 1)} onClose={() => { setPlayingVideoEntry(null); setVideoProgressVersion((v) => v + 1); }} />
   {showSleepTimerModal && <div className="fixed inset-0 z-50 flex items-end justify-center bg-black/80 sm:items-center sm:p-4" onClick={() => setShowSleepTimerModal(false)}>
     <div onClick={(e) => e.stopPropagation()} role="dialog" aria-modal="true" aria-label="Sleep Timer" className="w-full max-w-md space-y-4 rounded-t-3xl border border-zinc-800 bg-[#141418] p-5 text-zinc-100 sm:rounded-2xl">
       <div className="flex items-center justify-between border-b border-zinc-800 pb-3">

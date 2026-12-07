@@ -10,6 +10,7 @@ let activeSpeechSessionId = 0;
 const cloudReachableCache = new Map<string, { ok: boolean; checkedAt: number }>();
 
 export interface HybridDeviceVoice {
+  uniqueKey: string;
   voiceURI: string;
   rawId: string;
   name: string;
@@ -161,18 +162,27 @@ async function fetchNativeAndroidVoicesWithRetry() {
 export async function listHybridDeviceVoices(): Promise<HybridDeviceVoice[]> {
   if (isNativeAndroidRuntime()) {
     try {
+      const seen = new Set<string>();
       return (await fetchNativeAndroidVoicesWithRetry())
-        .map((v) => {
-          const uri = v.voiceURI || v.name;
+        .map((v, idx) => {
+          const uri = v.voiceURI || v.name || `android-voice-${idx}`;
+          const lang = v.lang || 'en-US';
           const offline =
             typeof v.localService === 'boolean' ? v.localService : !/network/i.test(uri);
           return {
+            uniqueKey: `${uri}::${lang}::${offline ? 'local' : 'net'}::${idx}`,
             voiceURI: uri,
             rawId: uri,
-            name: formatAndroidVoiceDisplayName(v.name, uri, v.lang || 'en-US', offline),
-            lang: v.lang || 'en-US',
+            name: formatAndroidVoiceDisplayName(v.name, uri, lang, offline),
+            lang,
             localService: offline,
           };
+        })
+        .filter((v) => {
+          const sig = `${v.voiceURI}|${v.lang}|${v.localService}|${v.name}`;
+          if (seen.has(sig)) return false;
+          seen.add(sig);
+          return true;
         })
         .sort((a, b) => {
           const aPriority = a.localService ? 0 : 1;
@@ -190,6 +200,7 @@ export async function listHybridDeviceVoices(): Promise<HybridDeviceVoice[]> {
 
   if (typeof window === 'undefined' || !('speechSynthesis' in window)) return [];
   try {
+    const seen = new Set<string>();
     return [...(window.speechSynthesis.getVoices() || [])]
       .sort((a, b) => {
         const aNat = /natural|neural|google|samantha|daniel|aria|jenny|monica|paulina/i.test(a.name)
@@ -201,13 +212,24 @@ export async function listHybridDeviceVoices(): Promise<HybridDeviceVoice[]> {
         if (aNat !== bNat) return aNat - bNat;
         return a.name.localeCompare(b.name);
       })
-      .map((v) => ({
-        voiceURI: v.voiceURI || v.name,
-        rawId: v.voiceURI || v.name,
-        name: v.name,
-        lang: v.lang,
-        localService: v.localService,
-      }));
+      .map((v, idx) => {
+        const uri = v.voiceURI || v.name || `voice-${idx}`;
+        const lang = v.lang || '';
+        return {
+          uniqueKey: `${uri}::${lang}::${v.localService ? 'local' : 'net'}::${idx}`,
+          voiceURI: uri,
+          rawId: uri,
+          name: v.name || uri,
+          lang,
+          localService: Boolean(v.localService),
+        };
+      })
+      .filter((v) => {
+        const sig = `${v.voiceURI}|${v.lang}|${v.localService}|${v.name}`;
+        if (seen.has(sig)) return false;
+        seen.add(sig);
+        return true;
+      });
   } catch {
     return [];
   }

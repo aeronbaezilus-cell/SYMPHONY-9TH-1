@@ -16,8 +16,8 @@ export const AiVoiceReadersPanel = ({ readers, activeReaderId, ttsServerUrl, onS
 }) => {
 	const [builderOpen, setBuilderOpen] = useState(false);
 	const [name, setName] = useState("");
-	const [engine, setEngine] = useState<AiVoiceEngine>("device-tts");
-	const [voiceName, setVoiceName] = useState("persona:Kore");
+	const [engine, setEngine] = useState<AiVoiceEngine>("gemini-tts");
+	const [voiceName, setVoiceName] = useState("Kore");
 	const [stylePrompt, setStylePrompt] = useState("Warm, natural, expressive audiobook narrator with smooth phrasing");
 	const [rate, setRate] = useState(1);
 	const [language, setLanguage] = useState("Auto (EN / ES)");
@@ -360,6 +360,55 @@ export const AiVoiceReadersPanel = ({ readers, activeReaderId, ttsServerUrl, onS
   {previewError && <p className="rounded-xl border border-rose-500/30 bg-rose-950/30 px-3 py-2 text-xs text-rose-200">
     {previewError}
   </p>}
+  {customReaders.length > 0 && <section className="space-y-2.5">
+    <h3 className="font-mono text-[11px] uppercase tracking-wider text-zinc-400">
+      Your Saved Voice Readers (
+      {customReaders.length}
+      )
+    </h3>
+    <div className="grid gap-2.5 sm:grid-cols-2">
+      {customReaders.map((r) => {
+						const isActive = r.id === activeReaderId;
+						return <div key={r.id} className={`flex flex-col justify-between gap-3 rounded-2xl border p-3.5 ${isActive ? "border-emerald-400/60 bg-emerald-950/20" : "border-zinc-800 bg-zinc-950/85"}`}>
+        <div className="space-y-1">
+          <div className="flex items-center justify-between gap-2">
+            <span className="truncate font-display text-sm font-semibold text-white">
+              {r.name}
+            </span>
+            <span className="shrink-0 rounded-md border border-zinc-700 bg-zinc-900 px-2 py-0.5 font-mono text-[10px] text-zinc-300">
+              {r.engine === "gemini-tts" ? `AI · ${r.voiceName}` : r.engine === "device-tts" ? "Offline" : "Custom URL"}
+            </span>
+          </div>
+          <p className="line-clamp-2 text-xs text-zinc-400">
+            {r.stylePrompt}
+          </p>
+          {r.notes && <p className="text-[11px] text-zinc-500">
+            {r.notes}
+          </p>}
+        </div>
+        <div className="flex items-center justify-between gap-2">
+          <div className="flex items-center gap-1.5">
+            <button type="button" onClick={() => void testReader(r)} className="flex min-h-[36px] items-center gap-1 rounded-lg border border-zinc-700 bg-zinc-900 px-2.5 text-xs text-zinc-200 hover:bg-zinc-800">
+              {testingId === r.id ? <Square className="h-3 w-3" /> : <Play className="h-3 w-3" />}
+              <span>
+                {testingId === r.id ? "Stop" : "Test"}
+              </span>
+            </button>
+            <button type="button" onClick={() => onDeleteCustomReader(r.id)} aria-label={`Delete ${r.name}`} className="flex h-9 w-9 items-center justify-center rounded-lg text-zinc-400 hover:bg-red-950/40 hover:text-red-400">
+              <Trash2 className="h-3.5 w-3.5" />
+            </button>
+          </div>
+          <button type="button" onClick={() => onSelectActiveReader(r.id)} className={`flex min-h-[36px] items-center gap-1 rounded-lg px-3 text-xs font-semibold ${isActive ? "bg-emerald-400 text-zinc-950" : "border border-zinc-700 bg-zinc-900 text-zinc-200 hover:bg-zinc-800"}`}>
+            {isActive && <Check className="h-3.5 w-3.5" />}
+            <span>
+              {isActive ? "Active" : "Use Reader"}
+            </span>
+          </button>
+        </div>
+      </div>;
+					})}
+    </div>
+  </section>}
   <div className="space-y-3 rounded-2xl border border-zinc-800 bg-zinc-950/90 p-3.5">
     <div className="flex flex-wrap items-center justify-between gap-2">
       <div>
@@ -396,7 +445,7 @@ export const AiVoiceReadersPanel = ({ readers, activeReaderId, ttsServerUrl, onS
       </div>
     </div>
     {deviceVoices.length > 0 && <div className="grid max-h-60 gap-2 overflow-y-auto pr-1 sm:grid-cols-2">
-      {deviceVoices.slice(0, 40).map((dv) => <div key={dv.voiceURI} className="flex items-center justify-between gap-2 rounded-xl border border-zinc-800/80 bg-black/50 p-2.5">
+      {deviceVoices.slice(0, 40).map((dv) => <div key={dv.uniqueKey} className="flex items-center justify-between gap-2 rounded-xl border border-zinc-800/80 bg-black/50 p-2.5">
         <div className="min-w-0">
           <p className="truncate text-xs font-medium text-white">
             {dv.name}
@@ -409,14 +458,14 @@ export const AiVoiceReadersPanel = ({ readers, activeReaderId, ttsServerUrl, onS
         </div>
         <div className="flex shrink-0 items-center gap-1">
           <button type="button" onClick={() => void testReader({
-									id: `device:${dv.voiceURI}`,
+									id: `device:${dv.uniqueKey}`,
 									engine: "device-tts",
 									voiceName: dv.voiceURI,
 									stylePrompt: "Device native voice",
 									rate: 1,
 									language: dv.lang
 								})} aria-label={`Preview ${dv.name}`} className="flex h-8 w-8 items-center justify-center rounded-lg border border-zinc-800 bg-zinc-900 text-zinc-200 hover:bg-zinc-800">
-            {testingId === `device:${dv.voiceURI}` ? <Square className="h-3 w-3" /> : <Play className="h-3 w-3" />}
+            {testingId === `device:${dv.uniqueKey}` ? <Square className="h-3 w-3" /> : <Play className="h-3 w-3" />}
           </button>
           <button type="button" onClick={() => {
 									const created: VoiceReaderProfile = {
@@ -494,8 +543,8 @@ export const AiVoiceReadersPanel = ({ readers, activeReaderId, ttsServerUrl, onS
 										setVoiceName(deviceVoices[0]?.voiceURI || "persona:Kore");
 									}
 								}} className="min-h-[42px] w-full rounded-xl border border-zinc-800 bg-black/70 px-3 text-sm text-white focus:border-emerald-400 focus:outline-none">
-          <option value="device-tts">Phone Offline Voice (Android / OS)</option>
           <option value="gemini-tts">AI Natural Voice (Cloud + Fallback)</option>
+          <option value="device-tts">Phone Offline Voice (Android / OS)</option>
           <option value="custom-url">Custom Reader Endpoint (URL)</option>
         </select>
       </div>
@@ -527,7 +576,7 @@ export const AiVoiceReadersPanel = ({ readers, activeReaderId, ttsServerUrl, onS
           <option value="persona:Kore">Auto Best Voice · Warm Storyteller</option>
           <option value="persona:Charon">Auto Best Voice · Deep Chronicle</option>
           <option value="persona:Aoede">Auto Best Voice · Literary Soft</option>
-          {deviceVoices.map((dv) => <option key={dv.voiceURI} value={dv.voiceURI}>
+          {deviceVoices.map((dv) => <option key={dv.uniqueKey} value={dv.voiceURI}>
             {dv.name}
             {" ("}
             {dv.lang}
@@ -597,55 +646,6 @@ export const AiVoiceReadersPanel = ({ readers, activeReaderId, ttsServerUrl, onS
       <button type="submit" className="min-h-[42px] rounded-xl bg-emerald-400 px-5 text-xs font-semibold text-zinc-950 hover:bg-emerald-300">Save Voice Reader</button>
     </div>
   </form>}
-  {customReaders.length > 0 && <section className="space-y-2.5">
-    <h3 className="font-mono text-[11px] uppercase tracking-wider text-zinc-400">
-      Your Saved Voice Readers (
-      {customReaders.length}
-      )
-    </h3>
-    <div className="grid gap-2.5 sm:grid-cols-2">
-      {customReaders.map((r) => {
-						const isActive = r.id === activeReaderId;
-						return <div key={r.id} className={`flex flex-col justify-between gap-3 rounded-2xl border p-3.5 ${isActive ? "border-emerald-400/60 bg-emerald-950/20" : "border-zinc-800 bg-zinc-950/85"}`}>
-        <div className="space-y-1">
-          <div className="flex items-center justify-between gap-2">
-            <span className="truncate font-display text-sm font-semibold text-white">
-              {r.name}
-            </span>
-            <span className="shrink-0 rounded-md border border-zinc-700 bg-zinc-900 px-2 py-0.5 font-mono text-[10px] text-zinc-300">
-              {r.engine === "gemini-tts" ? `AI · ${r.voiceName}` : r.engine === "device-tts" ? "Offline" : "Custom URL"}
-            </span>
-          </div>
-          <p className="line-clamp-2 text-xs text-zinc-400">
-            {r.stylePrompt}
-          </p>
-          {r.notes && <p className="text-[11px] text-zinc-500">
-            {r.notes}
-          </p>}
-        </div>
-        <div className="flex items-center justify-between gap-2">
-          <div className="flex items-center gap-1.5">
-            <button type="button" onClick={() => void testReader(r)} className="flex min-h-[36px] items-center gap-1 rounded-lg border border-zinc-700 bg-zinc-900 px-2.5 text-xs text-zinc-200 hover:bg-zinc-800">
-              {testingId === r.id ? <Square className="h-3 w-3" /> : <Play className="h-3 w-3" />}
-              <span>
-                {testingId === r.id ? "Stop" : "Test"}
-              </span>
-            </button>
-            <button type="button" onClick={() => onDeleteCustomReader(r.id)} aria-label={`Delete ${r.name}`} className="flex h-9 w-9 items-center justify-center rounded-lg text-zinc-400 hover:bg-red-950/40 hover:text-red-400">
-              <Trash2 className="h-3.5 w-3.5" />
-            </button>
-          </div>
-          <button type="button" onClick={() => onSelectActiveReader(r.id)} className={`flex min-h-[36px] items-center gap-1 rounded-lg px-3 text-xs font-semibold ${isActive ? "bg-emerald-400 text-zinc-950" : "border border-zinc-700 bg-zinc-900 text-zinc-200 hover:bg-zinc-800"}`}>
-            {isActive && <Check className="h-3.5 w-3.5" />}
-            <span>
-              {isActive ? "Active" : "Use Reader"}
-            </span>
-          </button>
-        </div>
-      </div>;
-					})}
-    </div>
-  </section>}
   <section className="space-y-2.5">
     <h3 className="font-mono text-[11px] uppercase tracking-wider text-zinc-400">
       Curated Natural Voice Readers (

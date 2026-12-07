@@ -158,7 +158,6 @@ export async function saveCachedLibrarySnapshot(
     await kvSet<CachedLibrarySnapshot>('cachedLibrarySnapshot', {
       entries: entries
         .filter((e) => (source === 'native' ? e.id.startsWith('native:') : e.id.startsWith('fs:')))
-        .filter((e) => e.category !== 'video')
         .map((e) => ({
           id: e.id,
           name: e.name,
@@ -393,19 +392,69 @@ export async function saveSavedLinks(links: SavedLink[]): Promise<void> {
   await kvSet('savedLinks', links);
 }
 
+const CUSTOM_VOICE_READERS_LS_KEY = 'symphony_custom_voice_readers_v1';
+const ACTIVE_VOICE_READER_LS_KEY = 'symphony_active_voice_reader_id_v1';
+
+export function loadCustomVoiceReadersSync(): VoiceReaderProfile[] {
+  try {
+    if (typeof localStorage === 'undefined') return [];
+    const raw = localStorage.getItem(CUSTOM_VOICE_READERS_LS_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    return parsed.filter(
+      (r): r is VoiceReaderProfile =>
+        Boolean(r && typeof r.id === 'string' && typeof r.name === 'string')
+    );
+  } catch {
+    return [];
+  }
+}
+
+export function loadActiveVoiceReaderIdSync(): string {
+  try {
+    if (typeof localStorage === 'undefined') return 'builtin:kore-audiobook';
+    return localStorage.getItem(ACTIVE_VOICE_READER_LS_KEY) || 'builtin:kore-audiobook';
+  } catch {
+    return 'builtin:kore-audiobook';
+  }
+}
+
 export async function loadCustomVoiceReaders(): Promise<VoiceReaderProfile[]> {
-  return (await kvGet<VoiceReaderProfile[]>('customVoiceReaders')) ?? [];
+  const fromLs = loadCustomVoiceReadersSync();
+  const fromIdb = ((await kvGet<VoiceReaderProfile[]>('customVoiceReaders')) ?? []).filter(
+    (r): r is VoiceReaderProfile =>
+      Boolean(r && typeof r.id === 'string' && typeof r.name === 'string')
+  );
+  if (fromIdb.length === 0) return fromLs;
+  const seen = new Set(fromIdb.map((r) => r.id));
+  return [...fromIdb, ...fromLs.filter((r) => !seen.has(r.id))];
 }
 
 export async function saveCustomVoiceReaders(readers: VoiceReaderProfile[]): Promise<void> {
+  try {
+    if (typeof localStorage !== 'undefined') {
+      localStorage.setItem(CUSTOM_VOICE_READERS_LS_KEY, JSON.stringify(readers));
+    }
+  } catch {
+    // Ignore localStorage quota failure
+  }
   await kvSet('customVoiceReaders', readers);
 }
 
 export async function loadActiveVoiceReaderId(): Promise<string> {
-  return (await kvGet<string>('activeVoiceReaderId')) ?? 'builtin:kore-audiobook';
+  const idbVal = await kvGet<string>('activeVoiceReaderId');
+  return idbVal || loadActiveVoiceReaderIdSync();
 }
 
 export async function saveActiveVoiceReaderId(id: string): Promise<void> {
+  try {
+    if (typeof localStorage !== 'undefined') {
+      localStorage.setItem(ACTIVE_VOICE_READER_LS_KEY, id);
+    }
+  } catch {
+    // Ignore localStorage quota failure
+  }
   await kvSet('activeVoiceReaderId', id);
 }
 
@@ -536,7 +585,39 @@ export async function clearAllUploadedLibraryData(): Promise<void> {
     deleteFromStore(STORES.KV, 'wallpaperFolders'),
     deleteFromStore(STORES.KV, 'cachedLibrarySnapshot'),
     deleteFromStore(STORES.KV, 'rootDirHandle'),
+    deleteFromStore(STORES.KV, 'rootDirectoryHandle'),
   ]);
+  try {
+    const db = await openDB();
+    await new Promise<void>((resolve) => {
+      const tx = db.transaction(STORES.KV, 'readwrite');
+      const store = tx.objectStore(STORES.KV);
+      const req = store.getAllKeys();
+      req.onsuccess = () => {
+        const keys = Array.isArray(req.result) ? req.result : [];
+        for (const k of keys) {
+          if (typeof k === 'string' && (k.startsWith('subtitles:') || k.startsWith('videoBookmarks:'))) {
+            store.delete(k);
+          }
+        }
+      };
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => resolve();
+      tx.onabort = () => resolve();
+    });
+  } catch {
+    // Ignore KV key cleanup error
+  }
+  try {
+    if (typeof localStorage !== 'undefined') {
+      localStorage.removeItem(VIDEO_PROGRESS_LS_KEY);
+      localStorage.removeItem(VIDEO_BOOKMARKS_LS_KEY);
+      localStorage.removeItem('symphony_queue_ids_v1');
+      localStorage.removeItem('symphony_last_track_id_v1');
+    }
+  } catch {
+    // Ignore localStorage cleanup error
+  }
 }
 
 export function trackMetadataFromRecord(
@@ -587,6 +668,98 @@ export async function saveVideoSubtitles(videoId: string, tracks: SubtitleTrack[
   }
 }
 
+const VIDEO_PROGRESS_LS_KEY = 'symphony_video_progress_v1';
+const VIDEO_BOOKMARKS_LS_KEY = 'symphony_video_bookmarks_v1';
+
+export function loadVideoProgressMapSync(): Record<string, { currentTime: number; duration: number; updatedAt: number }> {
+  try {
+    if (typeof localStorage === 'undefined') return {};
+    const raw = localStorage.getItem(VIDEO_PROGRESS_LS_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw);
+    if (!parsed || typeof parsed !== 'object') return {};
+    return parsed as Record<string, { currentTime: number; duration: number; updatedAt: number }>;
+  } catch {
+    return {};
+  }
+}
+
+export function saveVideoProgressSync(videoId: string, currentTime: number, duration: number): void {
+  if (!videoId || !Number.isFinite(currentTime) || !Number.isFinite(duration) || duration <= 0) return;
+  try {
+    if (typeof localStorage === 'undefined') return;
+    const map = loadVideoProgressMapSync();
+    const isFinished = duration > 8 && currentTime >= duration - 2;
+    if (isFinished || currentTime < 2) {
+      delete map[videoId];
+    } else {
+      map[videoId] = {
+        currentTime: Math.round(currentTime * 10) / 10,
+        duration: Math.round(duration * 10) / 10,
+        updatedAt: Date.now(),
+      };
+    }
+    const keys = Object.keys(map);
+    if (keys.length > 160) {
+      keys
+        .sort((a, b) => (map[a]?.updatedAt || 0) - (map[b]?.updatedAt || 0))
+        .slice(0, keys.length - 160)
+        .forEach((k) => delete map[k]);
+    }
+    localStorage.setItem(VIDEO_PROGRESS_LS_KEY, JSON.stringify(map));
+  } catch {
+    // Ignore quota failure
+  }
+}
+
+export function loadVideoBookmarksSync(videoId: string): Array<{ id: string; videoId: string; timeSec: number; label: string; createdAt: number }> {
+  if (!videoId) return [];
+  try {
+    if (typeof localStorage === 'undefined') return [];
+    const raw = localStorage.getItem(VIDEO_BOOKMARKS_LS_KEY);
+    if (!raw) return [];
+    const map = JSON.parse(raw) as Record<string, Array<{ id: string; videoId: string; timeSec: number; label: string; createdAt: number }>>;
+    const list = map?.[videoId];
+    return Array.isArray(list) ? list : [];
+  } catch {
+    return [];
+  }
+}
+
+export async function loadVideoBookmarks(videoId: string): Promise<Array<{ id: string; videoId: string; timeSec: number; label: string; createdAt: number }>> {
+  if (!videoId) return [];
+  const local = loadVideoBookmarksSync(videoId);
+  try {
+    const idb = await kvGet<Array<{ id: string; videoId: string; timeSec: number; label: string; createdAt: number }>>(`videoBookmarks:${videoId}`);
+    if (Array.isArray(idb) && idb.length > 0) return idb;
+  } catch {
+    // Ignore storage read failure
+  }
+  return local;
+}
+
+export async function saveVideoBookmarks(
+  videoId: string,
+  bookmarks: Array<{ id: string; videoId: string; timeSec: number; label: string; createdAt: number }>
+): Promise<void> {
+  if (!videoId) return;
+  try {
+    if (typeof localStorage !== 'undefined') {
+      const raw = localStorage.getItem(VIDEO_BOOKMARKS_LS_KEY);
+      const map = raw ? (JSON.parse(raw) as Record<string, typeof bookmarks>) : {};
+      map[videoId] = bookmarks;
+      localStorage.setItem(VIDEO_BOOKMARKS_LS_KEY, JSON.stringify(map));
+    }
+  } catch {
+    // Ignore quota failure
+  }
+  try {
+    await kvSet(`videoBookmarks:${videoId}`, bookmarks);
+  } catch {
+    // Ignore storage write failure
+  }
+}
+
 const BACKUP_LOCAL_STORAGE_KEYS = [
   'symphony_queue_ids_v1',
   'symphony_last_track_id_v1',
@@ -594,6 +767,10 @@ const BACKUP_LOCAL_STORAGE_KEYS = [
   'symphony_audiobook_speed_v1',
   'symphony_auto_audiobook_min_v1',
   'symphony_audio_engine_settings_v1',
+  'symphony_custom_voice_readers_v1',
+  'symphony_active_voice_reader_id_v1',
+  VIDEO_PROGRESS_LS_KEY,
+  VIDEO_BOOKMARKS_LS_KEY,
 ];
 
 const BACKUP_KV_KEYS = [

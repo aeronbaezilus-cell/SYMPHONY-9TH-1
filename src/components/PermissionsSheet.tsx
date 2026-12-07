@@ -106,7 +106,7 @@ export const PermissionsSheet = ({ open, onClose, permissions, hasLiveFolder, li
 											return (_filesInputRef$curren = filesInputRef.current) === null || _filesInputRef$curren === undefined ? undefined : _filesInputRef$curren.click();
 										}} className="flex min-h-[44px] items-center justify-center gap-2 rounded-xl border border-zinc-700 bg-zinc-900 px-4 py-2.5 text-sm font-medium text-zinc-200 hover:bg-zinc-800 transition-colors sm:col-span-2">
             <Upload className="h-4 w-4 shrink-0" />
-            <span>Import Individual Files (Audio / PDF / GIF)</span>
+            <span>Import Individual Files (Audio / Video / PDF / GIF)</span>
           </button>
           {totalFilesCount > 0 && <>
             <button type="button" onClick={() => {
@@ -131,9 +131,9 @@ export const PermissionsSheet = ({ open, onClose, permissions, hasLiveFolder, li
 										e.target.value = "";
 									}
 								}} />
-        <input ref={filesInputRef} type="file" multiple accept={`${AUDIO_FILE_ACCEPT},application/pdf,image/*,.pdf`} className="hidden" onChange={(e) => {
+        <input ref={filesInputRef} type="file" multiple accept={`${AUDIO_FILE_ACCEPT},video/*,.mkv,.mp4,.webm,.avi,.mov,application/pdf,image/*,.pdf`} className="hidden" onChange={(e) => {
 									if (e.target.files && e.target.files.length > 0) {
-										onPickMultipleFiles(e.target.files, undefined, { allowVideos: false });
+										onPickMultipleFiles(e.target.files, undefined, { allowVideos: true });
 										e.target.value = "";
 									}
 								}} />

@@ -394,3 +394,18 @@ export interface SubtitleTrack {
   createdAt?: number;
   cues?: SubtitleCue[];
 }
+
+export interface VideoBookmark {
+  id: string;
+  videoId: string;
+  timeSec: number;
+  label: string;
+  createdAt: number;
+}
+
+export interface VideoPlaybackProgress {
+  videoId: string;
+  currentTime: number;
+  duration: number;
+  updatedAt: number;
+}

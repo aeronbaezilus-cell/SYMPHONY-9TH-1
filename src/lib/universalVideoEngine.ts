@@ -67,7 +67,57 @@ const UNIVERSAL_PREFER_DECODE_EXTS = new Set<string>([
 
 export function shouldPreferUniversalDecodeFirst(entry: FileEntry): boolean {
   const ext = getExtension(entry.name);
-  return UNIVERSAL_PREFER_DECODE_EXTS.has(ext);
+  if (UNIVERSAL_PREFER_DECODE_EXTS.has(ext)) return true;
+  if (ext === 'mkv' && /\b(eac3|ac3|dts|truehd|mlp|x265|hevc|h265|10bit)\b/i.test(entry.name)) {
+    return true;
+  }
+  return false;
+}
+
+function bytesContainAscii(haystack: Uint8Array, needle: string): boolean {
+  const max = haystack.length - needle.length;
+  if (max < 0) return false;
+  const first = needle.charCodeAt(0);
+  for (let i = 0; i <= max; i++) {
+    if (haystack[i] !== first) continue;
+    let match = true;
+    for (let j = 1; j < needle.length; j++) {
+      if (haystack[i + j] !== needle.charCodeAt(j)) {
+        match = false;
+        break;
+      }
+    }
+    if (match) return true;
+  }
+  return false;
+}
+
+export async function shouldPreferUniversalDecodeFirstAsync(entry: FileEntry): Promise<boolean> {
+  if (shouldPreferUniversalDecodeFirst(entry)) return true;
+  const ext = getExtension(entry.name);
+  if (ext !== 'mkv') return false;
+  const file = entry.file ?? (await resolveEntryFile(entry));
+  if (!file) return false;
+  try {
+    const slice = new Uint8Array(await file.slice(0, Math.min(131072, file.size)).arrayBuffer());
+    if (
+      bytesContainAscii(slice, 'A_EAC3') ||
+      bytesContainAscii(slice, 'A_AC3') ||
+      bytesContainAscii(slice, 'A_DTS') ||
+      bytesContainAscii(slice, 'A_TRUEHD') ||
+      bytesContainAscii(slice, 'A_MLP')
+    ) {
+      return true;
+    }
+    if (bytesContainAscii(slice, 'V_MPEGH/ISO/HEVC')) {
+      const testVid = typeof document !== 'undefined' ? document.createElement('video') : null;
+      const canHevc = testVid ? testVid.canPlayType('video/mp4; codecs="hvc1.1.6.L120.90"') : '';
+      if (!canHevc) return true;
+    }
+  } catch {
+    return false;
+  }
+  return false;
 }
 
 const DECODED_CACHE_MAX_ENTRIES = 2;
@@ -248,6 +298,7 @@ export async function prepareUniversalVideoPlayback(
     const logs: string[] = [];
     let currentCodecLabel = 'Universal Video';
     let probedDuration = 0;
+    let probedAudioRaw = '';
 
     const handleLog = ({ message }: { message: string }) => {
       logs.push(message);
@@ -301,6 +352,7 @@ export async function prepareUniversalVideoPlayback(
       const probed = parseFFmpegProbeLogs(logs);
       currentCodecLabel = probed.videoCodecLabel;
       probedDuration = probed.durationSec;
+      probedAudioRaw = probed.audioCodecRaw;
       if (!probed.videoCodecRaw) {
         throw new Error('No decodable video stream found inside this file.');
       }
@@ -314,22 +366,38 @@ export async function prepareUniversalVideoPlayback(
           codecLabel: currentCodecLabel,
           progress: 20,
         });
-        const remuxArgs = ['-hide_banner', '-i', inputPath, '-map', '0:v:0'];
+        const remuxArgs = [
+          '-hide_banner',
+          '-fflags',
+          '+genpts',
+          '-i',
+          inputPath,
+          '-map',
+          '0:v:0',
+        ];
         if (probed.hasAudio) remuxArgs.push('-map', '0:a:0?');
         else remuxArgs.push('-an');
-        remuxArgs.push('-c:v', 'copy');
+        remuxArgs.push('-sn', '-dn', '-map_chapters', '-1', '-c:v', 'copy');
         if (probed.videoCodecRaw === 'hevc') remuxArgs.push('-tag:v', 'hvc1');
         if (probed.hasAudio) {
           if (DIRECT_AUDIO_COPY_CODECS.has(probed.audioCodecRaw)) {
             remuxArgs.push('-c:a', 'copy');
           } else {
-            remuxArgs.push('-c:a', 'aac', '-b:a', '160k', '-ac', '2');
+            remuxArgs.push('-c:a', 'aac', '-ac', '2', '-ar', '48000', '-b:a', '192k');
           }
         }
-        remuxArgs.push('-movflags', '+faststart', outPath);
+        remuxArgs.push('-avoid_negative_ts', 'make_zero', '-max_muxing_queue_size', '2048', outPath);
         exitCode = await ffmpeg.exec(remuxArgs);
         if (exitCode === 0) usedMode = 'remux';
         else await ffmpeg.deleteFile(outPath).catch(() => {});
+      }
+
+      if (exitCode !== 0 && !forceTranscode && sourceFile.size > 367001600) {
+        const sizeMb = Math.round(sourceFile.size / 1048576);
+        const audioNote = probedAudioRaw ? ` + ${probedAudioRaw.toUpperCase()} audio` : '';
+        throw new Error(
+          `Fast remux could not convert this ${sizeMb} MB ${currentCodecLabel}${audioNote} file inside browser memory.`
+        );
       }
 
       if (exitCode !== 0) {
@@ -339,16 +407,26 @@ export async function prepareUniversalVideoPlayback(
           codecLabel: currentCodecLabel,
           progress: 8,
         });
+        const cap720p = probed.width > 1280 && sourceFile.size > 157286400;
+        const vfScale = cap720p
+          ? 'scale=1280:-2,format=yuv420p'
+          : probed.width > 1920
+            ? 'scale=1920:-2,format=yuv420p'
+            : 'scale=trunc(iw/2)*2:trunc(ih/2)*2,format=yuv420p';
         const baseArgs = [
           '-hide_banner',
+          '-fflags',
+          '+genpts',
           '-i',
           inputPath,
           '-map',
           '0:v:0',
+          '-sn',
+          '-dn',
+          '-map_chapters',
+          '-1',
           '-vf',
-          probed.width > 1920
-            ? 'scale=1920:-2,format=yuv420p'
-            : 'scale=trunc(iw/2)*2:trunc(ih/2)*2,format=yuv420p',
+          vfScale,
           '-c:v',
           'libx264',
           '-preset',
@@ -356,9 +434,11 @@ export async function prepareUniversalVideoPlayback(
           '-tune',
           'zerolatency',
           '-crf',
-          '22',
+          cap720p ? '24' : '22',
           '-pix_fmt',
           'yuv420p',
+          '-max_muxing_queue_size',
+          '2048',
         ];
         const argsWithAudio = probed.hasAudio
           ? [
@@ -367,20 +447,20 @@ export async function prepareUniversalVideoPlayback(
               '0:a:0?',
               '-c:a',
               'aac',
-              '-b:a',
-              '160k',
               '-ac',
               '2',
-              '-movflags',
-              '+faststart',
+              '-ar',
+              '48000',
+              '-b:a',
+              '160k',
               outPath,
             ]
-          : [...baseArgs, '-an', '-movflags', '+faststart', outPath];
+          : [...baseArgs, '-an', outPath];
 
         exitCode = await ffmpeg.exec(argsWithAudio);
         if (exitCode !== 0 && probed.hasAudio) {
           await ffmpeg.deleteFile(outPath).catch(() => {});
-          exitCode = await ffmpeg.exec([...baseArgs, '-an', '-movflags', '+faststart', outPath]);
+          exitCode = await ffmpeg.exec([...baseArgs, '-an', outPath]);
         }
       }
 
@@ -388,18 +468,25 @@ export async function prepareUniversalVideoPlayback(
         throw new DOMException('Cancelled', 'AbortError');
       }
       if (exitCode !== 0) {
-        throw new Error(`Could not decode ${currentCodecLabel} stream cleanly.`);
+        throw new Error(
+          `Could not decode ${currentCodecLabel}${probedAudioRaw ? ` + ${probedAudioRaw.toUpperCase()}` : ''} stream cleanly.`
+        );
       }
 
       const outData = await ffmpeg.readFile(outPath);
+      await ffmpeg.deleteFile(outPath).catch(() => {});
       if (!(outData instanceof Uint8Array) || outData.byteLength < 64) {
         throw new Error('Decoded output stream was empty.');
       }
-      const copyBuf = new Uint8Array(outData.byteLength);
-      copyBuf.set(outData);
+      const safeBuffer =
+        outData.buffer instanceof ArrayBuffer &&
+        outData.byteOffset === 0 &&
+        outData.byteLength === outData.buffer.byteLength
+          ? outData.buffer
+          : outData.slice().buffer;
 
       const result: UniversalVideoResult = {
-        blob: new Blob([copyBuf.buffer], { type: 'video/mp4' }),
+        blob: new Blob([safeBuffer], { type: 'video/mp4' }),
         codecRaw: probed.videoCodecRaw,
         codecLabel: currentCodecLabel,
         audioCodecRaw: probed.audioCodecRaw,
@@ -415,6 +502,19 @@ export async function prepareUniversalVideoPlayback(
         progress: 100,
       });
       return result;
+    } catch (err) {
+      if (err instanceof DOMException && err.name === 'AbortError') throw err;
+      const rawMsg = err instanceof Error ? err.message : String(err || '');
+      if (
+        /memory|allocation|oom|out of bounds|enlarge|rangeerror/i.test(rawMsg) &&
+        sourceFile.size > 209715200
+      ) {
+        const sizeMb = Math.round(sourceFile.size / 1048576);
+        throw new Error(
+          `Not enough browser/WebAssembly memory to process this ${sizeMb} MB ${currentCodecLabel}${probedAudioRaw ? ` (${probedAudioRaw.toUpperCase()})` : ''} video on this device.`
+        );
+      }
+      throw err instanceof Error ? err : new Error(rawMsg || 'Video decode failed.');
     } finally {
       ffmpeg.off('log', handleLog);
       ffmpeg.off('progress', handleProgress);
